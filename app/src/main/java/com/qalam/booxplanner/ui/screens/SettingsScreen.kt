@@ -146,8 +146,9 @@ fun SettingsScreen(
                     fontSize = 12.sp,
                     color = BooxColors.Navy
                 )
+                val arrow = if (lang == AppLanguage.AR) "←" else "→"
                 Text(
-                    text = "${HijriCalendar.formatGregorianFull(today, lang)}  →  ${HijriCalendar.formatHijriFull(today, settings.hijriOffsetDays, lang)}",
+                    text = "${HijriCalendar.formatGregorianFull(today, lang)}  $arrow  ${HijriCalendar.formatHijriFull(today, settings.hijriOffsetDays, lang)}",
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp,
                     color = BooxColors.InkBlack

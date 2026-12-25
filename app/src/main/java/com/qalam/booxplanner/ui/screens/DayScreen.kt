@@ -244,7 +244,8 @@ fun DayScreen(
                     modifier = Modifier.weight(1f)
                 ) {
                     BooxOutlinedButton(
-                        text = "◀ ${QalamStrings.prevDayShort(lang)}",
+                        text = QalamStrings.prevDayShort(lang),
+                        leadingIcon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                         onClick = {
                             inkViewRef?.flushPendingSave()
                             onSelectDate(selectedDate.minusDays(1))
@@ -273,7 +274,8 @@ fun DayScreen(
                         )
                     }
                     BooxOutlinedButton(
-                        text = "${QalamStrings.nextDayShort(lang)} ▶",
+                        text = QalamStrings.nextDayShort(lang),
+                        trailingIcon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                         onClick = {
                             inkViewRef?.flushPendingSave()
                             onSelectDate(selectedDate.plusDays(1))

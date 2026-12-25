@@ -47,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -148,7 +149,9 @@ fun BooxOutlinedButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     borderColor: Color = BooxColors.BorderStrong,
-    textColor: Color = BooxColors.InkBlack
+    textColor: Color = BooxColors.InkBlack,
+    leadingIcon: ImageVector? = null,
+    trailingIcon: ImageVector? = null
 ) {
     OutlinedButton(
         onClick = onClick,
@@ -163,7 +166,23 @@ fun BooxOutlinedButton(
         ),
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
     ) {
+        if (leadingIcon != null) {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(2.dp))
+        }
         Text(text = text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        if (trailingIcon != null) {
+            Spacer(Modifier.width(2.dp))
+            Icon(
+                imageVector = trailingIcon,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+        }
     }
 }
 
