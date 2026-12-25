@@ -320,6 +320,12 @@ fun DayScreen(
                             isToday -> BooxColors.Crimson
                             else -> BooxColors.SlateBorder
                         }
+                        val gregorianSlotLabel = if (lang == AppLanguage.AR) {
+                            "${d.dayOfMonth} ${HijriCalendar.gregorianMonthName(d.monthValue, lang)}"
+                        } else {
+                            "${d.dayOfMonth} ${HijriCalendar.gregorianMonthShortName(d.monthValue, lang)}"
+                        }
+                        val hijriSlotLabel = "${hijri.day} ${HijriCalendar.hijriMonthName(hijri.month, lang)}"
                         Column(
                             modifier = Modifier
                                 .weight(1f)
@@ -335,18 +341,29 @@ fun DayScreen(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
-                                text = HijriCalendar.dayOfWeekShort(d.dayOfWeek, lang),
+                                text = if (lang == AppLanguage.AR) HijriCalendar.dayOfWeekName(d.dayOfWeek, lang)
+                                else HijriCalendar.dayOfWeekShort(d.dayOfWeek, lang),
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = fg,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${d.dayOfMonth} / ${hijri.day}",
-                                fontSize = 11.sp,
+                                text = gregorianSlotLabel,
+                                fontSize = 9.5.sp,
                                 fontWeight = FontWeight.Bold,
+                                color = fg,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = hijriSlotLabel,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold,
                                 color = subFg,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -804,7 +821,7 @@ private fun ColumnScope.IconHandwritingWorkspace(
             // 1. PEN Icon + Popup (Stroke Width + 6 Ink Colors)
             Box {
                 ToolIconButton(
-                    icon = Icons.Default.Edit,
+                    icon = com.qalam.booxplanner.ui.components.QalamToolIcons.BallpointPen,
                     contentDesc = QalamStrings.toolName(PenTool.PEN, lang),
                     selected = activeTool == PenTool.PEN,
                     swatchColor = Color(activeInkColor),
@@ -827,7 +844,7 @@ private fun ColumnScope.IconHandwritingWorkspace(
             // 2. ARABIC QALAM Icon + Popup (Stroke Width + 6 Ink Colors)
             Box {
                 ToolIconButton(
-                    icon = Icons.Default.Brush,
+                    icon = com.qalam.booxplanner.ui.components.QalamToolIcons.CalligraphyQalamNib,
                     contentDesc = QalamStrings.toolName(PenTool.QALAM, lang),
                     selected = activeTool == PenTool.QALAM,
                     swatchColor = Color(activeInkColor),

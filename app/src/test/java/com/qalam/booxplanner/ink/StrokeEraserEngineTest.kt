@@ -5,6 +5,7 @@ import com.qalam.booxplanner.model.PenTool
 import com.qalam.booxplanner.model.StrokePoint
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -22,11 +23,9 @@ class StrokeEraserEngineTest {
 
     @Test
     fun regularEraserSplitsStrokeAndKeepsUntouchedEnds() {
-        // Horizontal stroke from x = 0 to x = 100 in steps of 10 at y = 50
         val stroke = lineStroke("s1", 50f, (0..10).map { it * 10f })
         val untouched = lineStroke("s2", 200f, listOf(0f, 50f, 100f))
 
-        // Erase around the center (50, 50) with radius 15px
         val result = StrokeEraserEngine.erasePartialPoints(
             strokes = listOf(stroke, untouched),
             x = 50f,
@@ -36,11 +35,37 @@ class StrokeEraserEngineTest {
         )
 
         assertTrue(result.changed)
-        // s1 splits into 2 pieces (0..30 and 70..100), plus untouched s2 = 3 strokes
+        assertNotNull(result.dirtyBounds)
         assertEquals(3, result.strokes.size)
         assertEquals(listOf(0f, 10f, 20f, 30f), result.strokes[0].points.map { it.x })
         assertEquals(listOf(70f, 80f, 90f, 100f), result.strokes[1].points.map { it.x })
         assertEquals("s2", result.strokes[2].id)
+    }
+
+    @Test
+    fun fastSweptEraserSlicesSparseLongSegmentWithoutSkipping() {
+        // Sparse 2-point horizontal stroke from x=0 to x=200 at y=100
+        val sparse = lineStroke("sparse", 100f, listOf(0f, 200f))
+        // Vertical fast swipe from (100, 50) to (100, 150) crossing the middle
+        val partialRes = StrokeEraserEngine.erasePartialPointsAlongSegment(
+            strokes = listOf(sparse),
+            x0 = 100f, y0 = 50f,
+            x1 = 100f, y1 = 150f,
+            radiusPx = 8f,
+            density = 1f
+        )
+        assertTrue(partialRes.changed)
+        assertEquals(2, partialRes.strokes.size)
+
+        val wholeRes = StrokeEraserEngine.eraseWholeStrokesAlongSegment(
+            strokes = listOf(sparse),
+            x0 = 100f, y0 = 50f,
+            x1 = 100f, y1 = 150f,
+            radiusPx = 8f,
+            density = 1f
+        )
+        assertTrue(wholeRes.changed)
+        assertEquals(0, wholeRes.strokes.size)
     }
 
     @Test
@@ -57,6 +82,7 @@ class StrokeEraserEngineTest {
         )
 
         assertTrue(result.changed)
+        assertNotNull(result.dirtyBounds)
         assertEquals(1, result.strokes.size)
         assertEquals("keep", result.strokes[0].id)
     }
@@ -67,7 +93,6 @@ class StrokeEraserEngineTest {
         val crossing = lineStroke("cross", 50f, listOf(10f, 20f, 50f, 80f, 90f))
         val outside = lineStroke("outside", 150f, listOf(40f, 50f, 60f))
 
-        // Square lasso from (30, 30) to (70, 70)
         val lasso = listOf(
             30f to 30f,
             70f to 30f,
@@ -81,7 +106,7 @@ class StrokeEraserEngineTest {
         )
 
         assertTrue(result.changed)
-        // inside removed, crossing split into [10, 20] and [80, 90], outside untouched -> 3 strokes
+        assertNotNull(result.dirtyBounds)
         assertEquals(3, result.strokes.size)
         assertEquals(listOf(10f, 20f), result.strokes[0].points.map { it.x })
         assertEquals(listOf(80f, 90f), result.strokes[1].points.map { it.x })

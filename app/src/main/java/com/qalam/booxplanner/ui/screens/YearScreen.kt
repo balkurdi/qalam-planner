@@ -55,16 +55,13 @@ fun YearScreen(
     settings: AppSettings,
     onChangeYear: (Int) -> Unit,
     onOpenMonth: (YearMonth) -> Unit,
-    onJumpToDay: (LocalDate) -> Unit
+    onJumpToDay: (LocalDate) -> Unit,
+    onOpenHolidaysTab: () -> Unit = {}
 ) {
     val lang = settings.language
-    var holidayFilter by remember { mutableStateOf<HolidayCategory?>(null) }
 
     val allYearHolidays = remember(displayedYear, settings.hijriOffsetDays) {
         JordanHolidays.forYear(displayedYear, settings.hijriOffsetDays)
-    }
-    val filteredHolidays = remember(allYearHolidays, holidayFilter) {
-        if (holidayFilter == null) allYearHolidays else allYearHolidays.filter { it.category == holidayFilter }
     }
     val holidayDatesSet = remember(allYearHolidays) { allYearHolidays.map { it.date }.toSet() }
 
@@ -121,10 +118,18 @@ fun YearScreen(
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next year")
                     }
                 }
-                BooxOutlinedButton(
-                    text = QalamStrings.today(lang),
-                    onClick = { onChangeYear(LocalDate.now().year) }
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    BooxOutlinedButton(
+                        text = if (lang == AppLanguage.AR) "المناسبات (${allYearHolidays.size})" else "Holidays (${allYearHolidays.size})",
+                        borderColor = BooxColors.Crimson,
+                        textColor = BooxColors.Crimson,
+                        onClick = onOpenHolidaysTab
+                    )
+                    BooxOutlinedButton(
+                        text = QalamStrings.today(lang),
+                        onClick = { onChangeYear(LocalDate.now().year) }
+                    )
+                }
             }
         }
 
@@ -153,103 +158,6 @@ fun YearScreen(
                             Spacer(Modifier.weight(1f))
                         }
                     }
-                }
-            }
-        }
-
-        // Full-Year Filterable Jordanian National & Religious Holidays Directory
-        BooxCard(borderColor = BooxColors.BorderStrong) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "${QalamStrings.jordanHolidaysTitle(lang)} ($displayedYear)",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                    color = BooxColors.InkBlack
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    BooxChip(
-                        label = QalamStrings.holidayCategoryLabel(null, lang),
-                        selected = holidayFilter == null,
-                        onClick = { holidayFilter = null }
-                    )
-                    BooxChip(
-                        label = QalamStrings.holidayCategoryLabel(HolidayCategory.NATIONAL, lang),
-                        selected = holidayFilter == HolidayCategory.NATIONAL,
-                        onClick = { holidayFilter = HolidayCategory.NATIONAL },
-                        accentColor = BooxColors.Crimson
-                    )
-                    BooxChip(
-                        label = QalamStrings.holidayCategoryLabel(HolidayCategory.RELIGIOUS, lang),
-                        selected = holidayFilter == HolidayCategory.RELIGIOUS,
-                        onClick = { holidayFilter = HolidayCategory.RELIGIOUS },
-                        accentColor = BooxColors.Forest
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(8.dp))
-            HorizontalDivider(color = BooxColors.SlateBorder)
-
-            filteredHolidays.forEachIndexed { idx, h ->
-                val isNational = h.category == HolidayCategory.NATIONAL
-                val fg = if (isNational) BooxColors.NationalHolidayFg else BooxColors.ReligiousHolidayFg
-                val bg = if (isNational) BooxColors.NationalHolidayBg else BooxColors.ReligiousHolidayBg
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onJumpToDay(h.date) }
-                        .padding(vertical = 8.dp, horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .background(bg, RoundedCornerShape(4.dp))
-                                    .border(1.dp, fg, RoundedCornerShape(4.dp))
-                                    .padding(horizontal = 5.dp, vertical = 1.dp)
-                            ) {
-                                Text(
-                                    text = QalamStrings.holidayCategoryLabel(h.category, lang),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = fg
-                                )
-                            }
-                            Text(
-                                text = h.localizedName(lang),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                color = BooxColors.InkBlack
-                            )
-                        }
-                        Text(
-                            text = "${HijriCalendar.formatGregorianFull(h.date, lang)}  •  ${HijriCalendar.formatHijriFull(h.date, settings.hijriOffsetDays, lang)}",
-                            fontSize = 12.sp,
-                            color = BooxColors.SlateDark
-                        )
-                    }
-
-                    if (h.isOfficialHoliday) {
-                        Text(
-                            text = QalamStrings.officialHolidayBadge(lang),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = fg
-                        )
-                    }
-                }
-                if (idx < filteredHolidays.lastIndex) {
-                    HorizontalDivider(color = BooxColors.SubtleTint)
                 }
             }
         }

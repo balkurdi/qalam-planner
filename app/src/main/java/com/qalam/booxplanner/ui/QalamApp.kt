@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.CalendarViewMonth
 import androidx.compose.material.icons.filled.CalendarViewWeek
+import androidx.compose.material.icons.filled.Celebration
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Settings
@@ -83,6 +84,7 @@ import com.qalam.booxplanner.ui.components.TopSystemStatusRow
 import com.qalam.booxplanner.ui.i18n.QalamStrings
 import com.qalam.booxplanner.ui.screens.AgendaScreen
 import com.qalam.booxplanner.ui.screens.DayScreen
+import com.qalam.booxplanner.ui.screens.HolidaysScreen
 import com.qalam.booxplanner.ui.screens.MeetingsScreen
 import com.qalam.booxplanner.ui.screens.MonthScreen
 import com.qalam.booxplanner.ui.screens.SettingsScreen
@@ -135,6 +137,7 @@ fun QalamApp(
     var meetings by remember { mutableStateOf<List<MeetingRecord>>(emptyList()) }
     var selectedMeetingId by remember { mutableStateOf<Long?>(null) }
     var activityMap by remember { mutableStateOf<Map<String, DayActivitySummary>>(emptyMap()) }
+    var activityRefreshTick by remember { mutableIntStateOf(0) }
 
     // Audio recorder state
     var recorderState by remember { mutableStateOf(RecorderState.IDLE) }
@@ -211,6 +214,7 @@ fun QalamApp(
     suspend fun reloadAllAppointments() {
         allAppointments = repository.getAllAppointments()
         dayAppointments = allAppointments.filter { it.dateIso == selectedDate.toString() }
+        activityRefreshTick++
     }
 
     suspend fun reloadActivityForRange(start: LocalDate, end: LocalDate) {
@@ -232,7 +236,7 @@ fun QalamApp(
         reloadDayData(selectedDate)
     }
 
-    LaunchedEffect(destination, selectedDate, displayedMonth) {
+    LaunchedEffect(destination, selectedDate, displayedMonth, activityRefreshTick) {
         when (destination) {
             MainDestination.MONTH -> reloadActivityForRange(displayedMonth.atDay(1), displayedMonth.atEndOfMonth())
             MainDestination.WEEK -> {
@@ -450,6 +454,7 @@ fun QalamApp(
                                 if (p.pageIndex == pIdx) p.copy(template = tpl, strokes = strokes) else p
                             }
                         }
+                        activityRefreshTick++
                     }
                 },
                 onUpdateDailyNoteText = { newText ->
@@ -459,6 +464,7 @@ fun QalamApp(
                     noteSaveJob = scope.launch {
                         delay(550L)
                         repository.saveDailyNote(iso, newText)
+                        activityRefreshTick++
                     }
                 },
                 onToggleStylusOnly = { updateSettings(settings.copy(stylusOnly = it)) },
@@ -481,6 +487,7 @@ fun QalamApp(
                             if (ocr.text.isNotBlank()) {
                                 val updated = repository.appendToDailyNote(dateIso, ocr.text)
                                 if (dateIso == selectedDate.toString()) dailyNoteText = updated.textContent
+                                activityRefreshTick++
                             }
                             if (ocr.extractedItems.isNotEmpty()) pendingExtractedItems = ocr.extractedItems
                             showBanner(
@@ -572,6 +579,19 @@ fun QalamApp(
                     displayedMonth = ym
                     destination = MainDestination.MONTH
                 },
+                onJumpToDay = { date ->
+                    selectedDate = date
+                    displayedMonth = YearMonth.from(date)
+                    displayedYear = date.year
+                    destination = MainDestination.DAY
+                },
+                onOpenHolidaysTab = { destination = MainDestination.HOLIDAYS }
+            )
+
+            MainDestination.HOLIDAYS -> HolidaysScreen(
+                displayedYear = displayedYear,
+                settings = settings,
+                onChangeYear = { displayedYear = it },
                 onJumpToDay = { date ->
                     selectedDate = date
                     displayedMonth = YearMonth.from(date)
@@ -1078,6 +1098,7 @@ private fun navIcon(dest: MainDestination): ImageVector = when (dest) {
     MainDestination.WEEK -> Icons.Default.CalendarViewWeek
     MainDestination.MONTH -> Icons.Default.CalendarMonth
     MainDestination.YEAR -> Icons.Default.CalendarViewMonth
+    MainDestination.HOLIDAYS -> Icons.Default.Celebration
     MainDestination.AGENDA -> Icons.AutoMirrored.Filled.EventNote
     MainDestination.MEETINGS -> Icons.Default.Mic
     MainDestination.SETTINGS -> Icons.Default.Settings

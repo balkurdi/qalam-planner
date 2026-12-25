@@ -40,14 +40,18 @@ import kotlin.math.sin
 /**
  * Ultra-fast BOOX Note Air 6C (300 PPI Kaleido 3 E-Ink + Wacom EMR) native handwriting SurfaceView.
  *
- * Dual-engine zero-latency architecture:
- * 1. **Onyx BOOX Native Hardware Raw Pen SDK (`TouchHelper`)**:
- *    Pure opaque colors (using pure Color.BLACK 0xFF000000 to prevent Kaleido 3 green subpixel
- *    fringing), ~15-20ms pen latency, Wacom EMR side/tail eraser, dynamic limitRect updates, and
- *    automatic pausing for popups/dialogs/IME.
- * 2. **Ultra-Fast SurfaceView Dirty-Rect Blit Fallback + 3 Eraser Modes**:
- *    Supports Regular (partial point-splitting), Whole Stroke, and Selection Lasso erasing with
- *    live dashed lasso preview, configurable eraser width, and debounced background saving.
+ * Architecture engineered for zero-lag writing AND zero-lag erasing:
+ * 1. **Onyx BOOX Hardware Raw Pen SDK (`TouchHelper`)**:
+ *    - Pure opaque Kaleido 3 ink (pure `Color.BLACK` 0xFF000000 to prevent green subpixel fringing).
+ *    - Hardware `STROKE_STYLE_DASH` for **Selection Lasso Eraser** (~15ms hardware trail, zero software
+ *      redraws while circling; single localized clean clear on pen-up!).
+ *    - Localized `onPenUpRefresh(refreshRect)` blitting (never blits the full 4.6MP canvas mid-writing).
+ *    - `setFilterRepeatMovePoint(true)` to eliminate redundant stationary samples.
+ * 2. **Localized Clipped Dirty-Rect DU Eraser (Regular Partial & Whole-Stroke)**:
+ *    - Cached per-stroke bounding boxes (`strokeBounds`) for O(1) spatial culling.
+ *    - Swept segment-capsule hit testing so fast eraser drags never skip thin strokes.
+ *    - Coalesced 35ms dirty-rect clipped redraws (clears & redraws ONLY the tiny erased box, NEVER the
+ *      whole page, and NEVER tears down Onyx raw input mid-drag!) + ultra-fast `UpdateMode.DU` refresh.
  */
 class BooxInkView @JvmOverloads constructor(
     context: Context,
@@ -55,7 +59,7 @@ class BooxInkView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : SurfaceView(context, attrs, defStyleAttr), SurfaceHolder.Callback {
 
-    // Active tool configuration (default pure Color.BLACK for crisp Kaleido 3 ink!)
+    // Active tool configuration (pure Color.BLACK default for crisp Kaleido 3 ink)
     private var activeTool: PenTool = PenTool.PEN
     private var activeColorInt: Int = Color.BLACK
     private var activeWidthDp: Float = 2.8f
@@ -72,8 +76,9 @@ class BooxInkView @JvmOverloads constructor(
     private var inkCanvas: Canvas? = null
     private var isSurfaceReady = false
 
-    // Strokes & Undo/Redo stacks
+    // Strokes, cached bounding boxes (1:1 with strokes), & Undo/Redo stacks
     private val strokes = mutableListOf<InkStroke>()
+    private val strokeBounds = mutableListOf<StrokeEraserEngine.BoundsBox?>()
     private val undoStack = ArrayDeque<List<InkStroke>>()
     private val redoStack = ArrayDeque<List<InkStroke>>()
 
@@ -87,12 +92,13 @@ class BooxInkView @JvmOverloads constructor(
     private var lastMidX = 0f
     private var lastMidY = 0f
     private var smoothedPressure = 0.5f
-    private var erasedSomethingInGesture = false
 
-    // Selection Lasso state (used by both BOOX raw input & fallback touch when EraserMode.SELECTION is active)
-    private val lassoPoints = ArrayList<Pair<Float, Float>>(128)
-    private val lassoPath = Path()
-    private var isLassoActive = false
+    // Fallback software Selection Lasso state (non-BOOX devices only)
+    private val fallbackLassoPoints = ArrayList<Pair<Float, Float>>(128)
+    private val fallbackLassoPath = Path()
+    private var isFallbackLassoActive = false
+    private var lastFallbackLassoBlitMs = 0L
+    private var pendingFallbackLassoRect: Rect? = null
 
     // Onyx BOOX Hardware Native Raw Pen SDK state
     private var touchHelper: TouchHelper? = null
@@ -102,8 +108,24 @@ class BooxInkView @JvmOverloads constructor(
     private var hasWindowFocusState = true
     private val maxOnyxPressure: Float = BooxEpdHelper.getMaxTouchPressure()
     private val rawStrokeBuffer = ArrayList<StrokePoint>(256)
-    private var rawErasedInGesture = false
     private val lastAppliedLimitRect = Rect()
+
+    // Thread-safe raw Lasso buffer (used while Onyx hardware renders STROKE_STYLE_DASH at 15ms!)
+    private val rawLassoLock = Any()
+    private val rawLassoPoints = ArrayList<Pair<Float, Float>>(256)
+    @Volatile
+    private var isRawLassoActive = false
+
+    // Coalesced high-speed Regular/Stroke Eraser batching (zero full-page redraws!)
+    private val eraseQueueLock = Any()
+    private val pendingEraseSamples = ArrayList<Pair<Float, Float>>(64)
+    private var eraseFlushScheduled = false
+    private var isHardwareTailEraseGesture = false
+    private var hasLastErasePos = false
+    private var lastEraseX = 0f
+    private var lastEraseY = 0f
+    private var erasedInCurrentGesture = false
+    private var gestureEraseUnionRect: Rect? = null
 
     private val density: Float = resources.displayMetrics.density.coerceAtLeast(1f)
 
@@ -152,6 +174,11 @@ class BooxInkView @JvmOverloads constructor(
     var onDebouncedSave: ((pageKey: String, template: PaperTemplate, strokesSnapshot: List<InkStroke>) -> Unit)? = null
     var onFingerRejectedHint: (() -> Unit)? = null
     var onHardwareInkStatusChanged: ((active: Boolean) -> Unit)? = null
+
+    private val eraseFlushRunnable = Runnable {
+        eraseFlushScheduled = false
+        flushPendingEraseSamples(finalFlush = false)
+    }
 
     init {
         isFocusable = true
@@ -238,6 +265,7 @@ class BooxInkView @JvmOverloads constructor(
         paperTemplate = template
         strokes.clear()
         strokes.addAll(loadedStrokes)
+        rebuildStrokeBounds()
         undoStack.clear()
         redoStack.clear()
         hasUnsavedChanges = false
@@ -256,6 +284,7 @@ class BooxInkView @JvmOverloads constructor(
         val prev = undoStack.removeLast()
         strokes.clear()
         strokes.addAll(prev)
+        rebuildStrokeBounds()
         redrawAllInkToBitmap()
         renderFullSurfaceAndResumeRaw(qualityRefresh = true)
         markDirtyAndScheduleSave()
@@ -269,6 +298,7 @@ class BooxInkView @JvmOverloads constructor(
         val next = redoStack.removeLast()
         strokes.clear()
         strokes.addAll(next)
+        rebuildStrokeBounds()
         redrawAllInkToBitmap()
         renderFullSurfaceAndResumeRaw(qualityRefresh = true)
         markDirtyAndScheduleSave()
@@ -279,6 +309,7 @@ class BooxInkView @JvmOverloads constructor(
         if (strokes.isEmpty()) return
         pushUndoSnapshot()
         strokes.clear()
+        strokeBounds.clear()
         redrawAllInkToBitmap()
         renderFullSurfaceAndResumeRaw(qualityRefresh = true)
         markDirtyAndScheduleSave()
@@ -300,6 +331,13 @@ class BooxInkView @JvmOverloads constructor(
         if (hasUnsavedChanges && currentPageKey.isNotEmpty()) {
             hasUnsavedChanges = false
             onDebouncedSave?.invoke(currentPageKey, paperTemplate, strokes.toList())
+        }
+    }
+
+    private fun rebuildStrokeBounds() {
+        strokeBounds.clear()
+        for (s in strokes) {
+            strokeBounds.add(StrokeEraserEngine.computeStrokeBounds(s, density))
         }
     }
 
@@ -343,6 +381,7 @@ class BooxInkView @JvmOverloads constructor(
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         isSurfaceReady = false
+        mainHandler.removeCallbacks(eraseFlushRunnable)
         releaseOnyxRawDrawing()
         flushPendingSave()
     }
@@ -354,6 +393,7 @@ class BooxInkView @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
+        mainHandler.removeCallbacks(eraseFlushRunnable)
         releaseOnyxRawDrawing()
         flushPendingSave()
         super.onDetachedFromWindow()
@@ -393,9 +433,10 @@ class BooxInkView @JvmOverloads constructor(
             helper.setLimitRect(limit, emptyList())
             helper.enableSideBtnErase(true)
             helper.enableFingerTouch(!stylusOnly)
+            helper.setFilterRepeatMovePoint(true)
             @Suppress("DEPRECATION")
             helper.setPenUpRefreshEnabled(true)
-            helper.setPenUpRefreshTimeMs(1400)
+            helper.setPenUpRefreshTimeMs(1100)
             helper.openRawDrawing()
             isOnyxRawActive = true
             onHardwareInkStatusChanged?.invoke(true)
@@ -420,9 +461,8 @@ class BooxInkView @JvmOverloads constructor(
     }
 
     /**
-     * Maps our pen color cleanly for Kaleido 3 hardware raw drawing.
-     * Uses pure opaque ARGB (0xFF000000 for black) so Onyx's EPD LUT renders crisp monochrome
-     * black without green/CFA subpixel fringing!
+     * Pure opaque ARGB (0xFF000000 for black) so Kaleido 3 renders crisp monochrome black
+     * with zero green CFA subpixel fringing.
      */
     private fun sanitizeOnyxOpaqueColor(colorInt: Int): Int {
         val rgb = colorInt and 0x00FFFFFF
@@ -452,8 +492,17 @@ class BooxInkView @JvmOverloads constructor(
                     helper.setRawDrawingRenderEnabled(true)
                 }
                 PenTool.ERASER -> {
-                    // Disable ink rendering during erase/selection so eraser never leaves ink marks
-                    helper.setRawDrawingRenderEnabled(false)
+                    if (activeEraserMode == EraserMode.SELECTION) {
+                        // ZERO-LATENCY HARDWARE DASHED LASSO directly on BOOX EPD!
+                        // Zero lockCanvas or software redraws while circling!
+                        helper.setStrokeStyle(TouchHelper.STROKE_STYLE_DASH)
+                        helper.setStrokeColor(0xFFB71C1C.toInt())
+                        helper.setStrokeWidth((2.2f * density).coerceAtLeast(2.5f))
+                        helper.setRawDrawingRenderEnabled(true)
+                    } else {
+                        // Regular / Whole-Stroke Eraser: no ink mark; localized DU clear handles visual feedback
+                        helper.setRawDrawingRenderEnabled(false)
+                    }
                 }
             }
             helper.enableFingerTouch(!stylusOnly)
@@ -496,7 +545,26 @@ class BooxInkView @JvmOverloads constructor(
             BooxEpdHelper.refreshQuality(this)
         }
         if (isOnyxRawActive && isSurfaceReady && hasWindowFocusState && !isOverlayPaused && !isImeVisible) {
-            mainHandler.postDelayed({ syncOnyxRawDrawingState() }, 35L)
+            mainHandler.postDelayed({ syncOnyxRawDrawingState() }, 25L)
+        }
+    }
+
+    /**
+     * Localized clean clear + resume for Selection Lasso completion:
+     * pauses raw drawing to dismiss the temporary hardware dashed trail, blits ONLY the
+     * affected rect, polishes it cleanly, and resumes raw drawing immediately (no full-screen flash!).
+     */
+    private fun clearHardwareTrailInRectAndResume(region: Rect) {
+        pauseRawDrawingInternal()
+        val safeRect = clampRectToView(region)
+        if (!safeRect.isEmpty) {
+            blitDirtyRect(safeRect, refreshMode = DirtyRefreshMode.HANDWRITING_CLEAN)
+        } else {
+            blitFullSurface()
+            BooxEpdHelper.refreshQuality(this)
+        }
+        if (isOnyxRawActive && isSurfaceReady && hasWindowFocusState && !isOverlayPaused && !isImeVisible) {
+            mainHandler.postDelayed({ syncOnyxRawDrawingState() }, 20L)
         }
     }
 
@@ -515,45 +583,68 @@ class BooxInkView @JvmOverloads constructor(
         override fun onBeginRawDrawing(b: Boolean, touchPoint: TouchPoint?) {
             lastStylusActivityMs = System.currentTimeMillis()
             rawStrokeBuffer.clear()
-            rawErasedInGesture = false
-            touchPoint?.let { tp ->
-                if (activeTool == PenTool.ERASER) {
-                    mainHandler.post { handleEraserDown(tp.x, tp.y) }
+            if (activeTool == PenTool.ERASER) {
+                if (activeEraserMode == EraserMode.SELECTION) {
+                    isRawLassoActive = true
+                    synchronized(rawLassoLock) {
+                        rawLassoPoints.clear()
+                        touchPoint?.let { rawLassoPoints.add(it.x to it.y) }
+                    }
                 } else {
-                    rawStrokeBuffer.add(toStrokePoint(tp))
+                    mainHandler.post { beginRubEraseGesture(isTailButton = false) }
+                    touchPoint?.let { enqueueEraseSample(it.x, it.y) }
                 }
+                return
             }
+            touchPoint?.let { rawStrokeBuffer.add(toStrokePoint(it)) }
         }
 
         override fun onRawDrawingTouchPointMoveReceived(touchPoint: TouchPoint?) {
             lastStylusActivityMs = System.currentTimeMillis()
             touchPoint ?: return
             if (activeTool == PenTool.ERASER) {
-                mainHandler.post { handleEraserMove(tpX = touchPoint.x, tpY = touchPoint.y) }
-            } else {
-                rawStrokeBuffer.add(toStrokePoint(touchPoint))
+                if (activeEraserMode == EraserMode.SELECTION) {
+                    if (isRawLassoActive) {
+                        synchronized(rawLassoLock) {
+                            val prev = rawLassoPoints.lastOrNull()
+                            if (prev == null || hypot(touchPoint.x - prev.first, touchPoint.y - prev.second) >= 5f) {
+                                rawLassoPoints.add(touchPoint.x to touchPoint.y)
+                            }
+                        }
+                    }
+                } else {
+                    enqueueEraseSample(touchPoint.x, touchPoint.y)
+                }
+                return
             }
+            rawStrokeBuffer.add(toStrokePoint(touchPoint))
         }
 
         override fun onRawDrawingTouchPointListReceived(plist: TouchPointList?) {
             lastStylusActivityMs = System.currentTimeMillis()
             val pts = plist?.points ?: return
             if (pts.isEmpty()) return
+
             if (activeTool == PenTool.ERASER) {
-                if (activeEraserMode == EraserMode.SELECTION) return // Handled on pen-up via lassoPoints
-                val snap = pts.map { it.x to it.y }
-                mainHandler.post {
-                    var anyRemoved = false
-                    for ((x, y) in snap) {
-                        if (applyPointOrStrokeErase(x, y, recordUndo = !rawErasedInGesture)) {
-                            rawErasedInGesture = true
-                            anyRemoved = true
+                if (activeEraserMode == EraserMode.SELECTION) {
+                    // Capture full hardware-sampled polygon (highest fidelity, zero lag!)
+                    synchronized(rawLassoLock) {
+                        if (pts.size >= rawLassoPoints.size) {
+                            rawLassoPoints.clear()
+                            var lastPx = Float.NaN
+                            var lastPy = Float.NaN
+                            for (p in pts) {
+                                if (lastPx.isNaN() || hypot(p.x - lastPx, p.y - lastPy) >= 4f) {
+                                    rawLassoPoints.add(p.x to p.y)
+                                    lastPx = p.x
+                                    lastPy = p.y
+                                }
+                            }
                         }
                     }
-                    if (anyRemoved) {
-                        redrawAllInkToBitmap()
-                        renderFullSurfaceAndResumeRaw(qualityRefresh = false)
-                    }
+                } else {
+                    // Ensure any remaining points in the final hardware packet are queued
+                    for (p in pts) enqueueEraseSample(p.x, p.y)
                 }
                 return
             }
@@ -573,6 +664,7 @@ class BooxInkView @JvmOverloads constructor(
                     points = captured
                 )
                 strokes.add(stroke)
+                strokeBounds.add(StrokeEraserEngine.computeStrokeBounds(stroke, density))
                 inkCanvas?.let { drawFullStroke(it, stroke) }
                 markDirtyAndScheduleSave()
                 notifyToolbarState()
@@ -582,9 +674,22 @@ class BooxInkView @JvmOverloads constructor(
         override fun onEndRawDrawing(b: Boolean, touchPoint: TouchPoint?) {
             lastStylusActivityMs = System.currentTimeMillis()
             if (activeTool == PenTool.ERASER) {
-                mainHandler.post { handleEraserUp() }
+                if (activeEraserMode == EraserMode.SELECTION) {
+                    isRawLassoActive = false
+                    val poly = synchronized(rawLassoLock) {
+                        touchPoint?.let { rawLassoPoints.add(it.x to it.y) }
+                        val copy = rawLassoPoints.toList()
+                        rawLassoPoints.clear()
+                        copy
+                    }
+                    mainHandler.post { finishRawSelectionLasso(poly) }
+                } else {
+                    touchPoint?.let { enqueueEraseSample(it.x, it.y) }
+                    mainHandler.post { finishRubEraseGesture() }
+                }
                 return
             }
+
             if (rawStrokeBuffer.size == 1) {
                 val singleDot = rawStrokeBuffer.toList()
                 val toolSnap = activeTool
@@ -604,6 +709,7 @@ class BooxInkView @JvmOverloads constructor(
                             points = singleDot
                         )
                         strokes.add(stroke)
+                        strokeBounds.add(StrokeEraserEngine.computeStrokeBounds(stroke, density))
                         inkCanvas?.let { drawFullStroke(it, stroke) }
                         markDirtyAndScheduleSave()
                         notifyToolbarState()
@@ -614,141 +720,211 @@ class BooxInkView @JvmOverloads constructor(
             }
         }
 
+        // Wacom Tail / Side-Button Hardware Eraser callbacks
         override fun onBeginRawErasing(b: Boolean, touchPoint: TouchPoint?) {
             lastStylusActivityMs = System.currentTimeMillis()
-            rawErasedInGesture = false
-            touchPoint?.let { tp -> mainHandler.post { handleEraserDown(tp.x, tp.y) } }
+            mainHandler.post { beginRubEraseGesture(isTailButton = true) }
+            touchPoint?.let { enqueueEraseSample(it.x, it.y) }
         }
 
         override fun onRawErasingTouchPointMoveReceived(touchPoint: TouchPoint?) {
             lastStylusActivityMs = System.currentTimeMillis()
             touchPoint ?: return
-            mainHandler.post { handleEraserMove(touchPoint.x, touchPoint.y) }
+            enqueueEraseSample(touchPoint.x, touchPoint.y)
         }
 
         override fun onRawErasingTouchPointListReceived(plist: TouchPointList?) {
             lastStylusActivityMs = System.currentTimeMillis()
-            if (activeEraserMode == EraserMode.SELECTION) return
             val pts = plist?.points ?: return
-            val snap = pts.map { it.x to it.y }
-            mainHandler.post {
-                var anyRemoved = false
-                for ((x, y) in snap) {
-                    if (applyPointOrStrokeErase(x, y, recordUndo = !rawErasedInGesture)) {
-                        rawErasedInGesture = true
-                        anyRemoved = true
-                    }
-                }
-                if (anyRemoved) {
-                    redrawAllInkToBitmap()
-                    renderFullSurfaceAndResumeRaw(qualityRefresh = false)
-                }
-            }
+            for (p in pts) enqueueEraseSample(p.x, p.y)
         }
 
         override fun onEndRawErasing(b: Boolean, touchPoint: TouchPoint?) {
             lastStylusActivityMs = System.currentTimeMillis()
-            mainHandler.post { handleEraserUp() }
+            touchPoint?.let { enqueueEraseSample(it.x, it.y) }
+            mainHandler.post { finishRubEraseGesture() }
         }
 
         override fun onPenUpRefresh(refreshRect: RectF?) {
             mainHandler.post {
-                if (isSurfaceReady && !isDrawing && !isLassoActive) {
-                    blitFullSurface()
-                }
-            }
-        }
-    }
-
-    // --- Unified Eraser Handlers (Regular / Stroke / Selection Lasso) ---
-
-    private fun handleEraserDown(x: Float, y: Float) {
-        rawErasedInGesture = false
-        if (activeEraserMode == EraserMode.SELECTION) {
-            isLassoActive = true
-            lassoPoints.clear()
-            lassoPoints.add(x to y)
-            lassoPath.reset()
-            lassoPath.moveTo(x, y)
-            pauseRawDrawingInternal()
-            blitFullSurface()
-        } else {
-            if (applyPointOrStrokeErase(x, y, recordUndo = true)) {
-                rawErasedInGesture = true
-                redrawAllInkToBitmap()
-                renderFullSurfaceAndResumeRaw(qualityRefresh = false)
-            }
-        }
-    }
-
-    private fun handleEraserMove(tpX: Float, tpY: Float) {
-        if (activeEraserMode == EraserMode.SELECTION && isLassoActive) {
-            val prev = lassoPoints.lastOrNull()
-            if (prev == null || hypot(tpX - prev.first, tpY - prev.second) >= 4f) {
-                lassoPoints.add(tpX to tpY)
-                lassoPath.lineTo(tpX, tpY)
-                if (prev != null) {
-                    blitDirtySegment(
-                        min(prev.first, tpX),
-                        min(prev.second, tpY),
-                        max(prev.first, tpX),
-                        max(prev.second, tpY),
-                        6f * density
+                if (!isSurfaceReady || isDrawing || isFallbackLassoActive || isRawLassoActive) return@post
+                if (refreshRect != null && !refreshRect.isEmpty && width > 0 && height > 0) {
+                    val pad = (16f * density).toInt()
+                    val r = clampRectToView(
+                        Rect(
+                            floor(refreshRect.left).toInt() - pad,
+                            floor(refreshRect.top).toInt() - pad,
+                            ceil(refreshRect.right).toInt() + pad,
+                            ceil(refreshRect.bottom).toInt() + pad
+                        )
                     )
+                    if (!r.isEmpty) {
+                        blitDirtyRect(r, refreshMode = DirtyRefreshMode.NONE)
+                        return@post
+                    }
                 }
-            }
-        } else {
-            if (applyPointOrStrokeErase(tpX, tpY, recordUndo = !rawErasedInGesture)) {
-                rawErasedInGesture = true
-                redrawAllInkToBitmap()
-                renderFullSurfaceAndResumeRaw(qualityRefresh = false)
+                blitFullSurface()
             }
         }
     }
 
-    private fun handleEraserUp() {
-        if (activeEraserMode == EraserMode.SELECTION && isLassoActive) {
-            isLassoActive = false
-            val poly = lassoPoints.toList()
-            lassoPoints.clear()
-            lassoPath.reset()
-            if (poly.size >= 3) {
-                val res = StrokeEraserEngine.eraseInsideLasso(strokes, poly)
-                if (res.changed) {
-                    pushUndoSnapshot()
-                    strokes.clear()
-                    strokes.addAll(res.strokes)
-                    redrawAllInkToBitmap()
-                    markDirtyAndScheduleSave()
-                    notifyToolbarState()
-                }
-            }
-            renderFullSurfaceAndResumeRaw(qualityRefresh = true)
+    // --- Fast Coalesced Eraser Pipeline (Regular / Whole-Stroke / Hardware Lasso) ---
+
+    private fun finishRawSelectionLasso(poly: List<Pair<Float, Float>>) {
+        if (poly.isEmpty()) {
+            renderFullSurfaceAndResumeRaw(qualityRefresh = false)
             return
         }
+        // Compute polygon bounds so we ALWAYS clear the temporary hardware dashed lasso line
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        for ((px, py) in poly) {
+            if (px < minX) minX = px
+            if (py < minY) minY = py
+            if (px > maxX) maxX = px
+            if (py > maxY) maxY = py
+        }
+        val trailPad = (16f * density).toInt()
+        val clearRect = Rect(
+            floor(minX).toInt() - trailPad,
+            floor(minY).toInt() - trailPad,
+            ceil(maxX).toInt() + trailPad,
+            ceil(maxY).toInt() + trailPad
+        )
 
-        if (rawErasedInGesture) {
-            rawErasedInGesture = false
-            redrawAllInkToBitmap()
-            renderFullSurfaceAndResumeRaw(qualityRefresh = true)
+        if (poly.size >= 3) {
+            val res = StrokeEraserEngine.eraseInsideLasso(strokes, poly, density, strokeBounds)
+            if (res.changed) {
+                pushUndoSnapshot()
+                strokes.clear()
+                strokes.addAll(res.strokes)
+                rebuildStrokeBounds()
+                res.dirtyBounds?.let { b ->
+                    clearRect.union(boundsToRect(b, padPx = (14f * density).toInt()))
+                }
+                val safeRect = clampRectToView(clearRect)
+                if (!safeRect.isEmpty) {
+                    redrawInkInClipRect(safeRect)
+                } else {
+                    redrawAllInkToBitmap()
+                }
+                markDirtyAndScheduleSave()
+                notifyToolbarState()
+            }
+        }
+        clearHardwareTrailInRectAndResume(clearRect)
+    }
+
+    private fun beginRubEraseGesture(isTailButton: Boolean) {
+        isHardwareTailEraseGesture = isTailButton
+        hasLastErasePos = false
+        erasedInCurrentGesture = false
+        gestureEraseUnionRect = null
+        synchronized(eraseQueueLock) {
+            pendingEraseSamples.clear()
+        }
+    }
+
+    private fun enqueueEraseSample(x: Float, y: Float) {
+        var shouldSchedule = false
+        synchronized(eraseQueueLock) {
+            val last = pendingEraseSamples.lastOrNull()
+            if (last == null || hypot(x - last.first, y - last.second) >= 3f) {
+                pendingEraseSamples.add(x to y)
+            }
+            if (!eraseFlushScheduled) {
+                eraseFlushScheduled = true
+                shouldSchedule = true
+            }
+        }
+        if (shouldSchedule) {
+            mainHandler.postDelayed(eraseFlushRunnable, ERASE_BLIT_INTERVAL_MS)
+        }
+    }
+
+    private fun flushPendingEraseSamples(finalFlush: Boolean) {
+        val batch: List<Pair<Float, Float>> = synchronized(eraseQueueLock) {
+            if (pendingEraseSamples.isEmpty()) return
+            val copy = pendingEraseSamples.toList()
+            pendingEraseSamples.clear()
+            copy
+        }
+
+        val effectiveMode = if (isHardwareTailEraseGesture && activeEraserMode == EraserMode.SELECTION) {
+            EraserMode.REGULAR
+        } else {
+            activeEraserMode
+        }
+        if (effectiveMode == EraserMode.SELECTION) return
+
+        val radiusPx = (activeEraserWidthDp * 0.5f * density).coerceAtLeast(6f * density)
+        var batchDirtyRect: Rect? = null
+
+        for ((x, y) in batch) {
+            val x0 = if (hasLastErasePos) lastEraseX else x
+            val y0 = if (hasLastErasePos) lastEraseY else y
+            hasLastErasePos = true
+            lastEraseX = x
+            lastEraseY = y
+
+            val res = when (effectiveMode) {
+                EraserMode.REGULAR -> StrokeEraserEngine.erasePartialPointsAlongSegment(
+                    strokes, x0, y0, x, y, radiusPx, density, strokeBounds
+                )
+                EraserMode.STROKE -> StrokeEraserEngine.eraseWholeStrokesAlongSegment(
+                    strokes, x0, y0, x, y, radiusPx, density, strokeBounds
+                )
+                EraserMode.SELECTION -> continue
+            }
+
+            if (res.changed) {
+                if (!erasedInCurrentGesture) {
+                    pushUndoSnapshot()
+                    erasedInCurrentGesture = true
+                }
+                strokes.clear()
+                strokes.addAll(res.strokes)
+                rebuildStrokeBounds()
+
+                res.dirtyBounds?.let { b ->
+                    val r = boundsToRect(b, padPx = (10f * density).toInt())
+                    batchDirtyRect = if (batchDirtyRect == null) Rect(r) else batchDirtyRect!!.apply { union(r) }
+                    gestureEraseUnionRect = if (gestureEraseUnionRect == null) Rect(r) else gestureEraseUnionRect!!.apply { union(r) }
+                }
+            }
+        }
+
+        val dirty = batchDirtyRect?.let { clampRectToView(it) }
+        if (dirty != null && !dirty.isEmpty) {
+            redrawInkInClipRect(dirty)
+            // During active drag: fast DU partial clear WITHOUT pausing Onyx raw input!
+            blitDirtyRect(
+                dirty,
+                refreshMode = if (finalFlush) DirtyRefreshMode.HANDWRITING_CLEAN else DirtyRefreshMode.FAST_DU
+            )
+        }
+    }
+
+    private fun finishRubEraseGesture() {
+        mainHandler.removeCallbacks(eraseFlushRunnable)
+        eraseFlushScheduled = false
+        flushPendingEraseSamples(finalFlush = true)
+        hasLastErasePos = false
+        isHardwareTailEraseGesture = false
+
+        if (erasedInCurrentGesture) {
+            erasedInCurrentGesture = false
+            val unionRect = gestureEraseUnionRect?.let { clampRectToView(it) }
+            gestureEraseUnionRect = null
+            if (unionRect != null && !unionRect.isEmpty) {
+                // Single crisp localized polish over the erased region — NO full-screen flash!
+                BooxEpdHelper.invalidateHandwritingRegion(this, unionRect.left, unionRect.top, unionRect.right, unionRect.bottom)
+            }
             markDirtyAndScheduleSave()
             notifyToolbarState()
         }
-    }
-
-    private fun applyPointOrStrokeErase(x: Float, y: Float, recordUndo: Boolean): Boolean {
-        val radiusPx = (activeEraserWidthDp * 0.5f * density).coerceAtLeast(6f * density)
-        val res = when (activeEraserMode) {
-            EraserMode.REGULAR -> StrokeEraserEngine.erasePartialPoints(strokes, x, y, radiusPx, density)
-            EraserMode.STROKE -> StrokeEraserEngine.eraseWholeStrokes(strokes, x, y, radiusPx, density)
-            EraserMode.SELECTION -> return false
-        }
-        if (res.changed) {
-            if (recordUndo) pushUndoSnapshot()
-            strokes.clear()
-            strokes.addAll(res.strokes)
-        }
-        return res.changed
     }
 
     private fun toStrokePoint(tp: TouchPoint): StrokePoint {
@@ -760,7 +936,7 @@ class BooxInkView @JvmOverloads constructor(
         return StrokePoint(x = tp.x, y = tp.y, pressure = normP, timestamp = tp.timestamp)
     }
 
-    // --- High-Speed Fallback Touch Handling ---
+    // --- High-Speed Fallback Touch Handling (Finger & Non-BOOX Devices) ---
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val action = event.actionMasked
@@ -789,9 +965,8 @@ class BooxInkView @JvmOverloads constructor(
             }
         }
 
-        // If Onyx hardware raw drawing handles stylus, skip duplicate Android MotionEvent drawing
-        // (except when Selection Lasso paused raw drawing mid-gesture)
-        if (isOnyxRawActive && !isOverlayPaused && !isLassoActive &&
+        // If Onyx hardware raw drawing handles stylus, never double-process stylus MotionEvents
+        if (isOnyxRawActive && !isOverlayPaused &&
             (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER)
         ) {
             return true
@@ -811,7 +986,6 @@ class BooxInkView @JvmOverloads constructor(
 
                 effectiveTool = if (isHardwareEraser) PenTool.ERASER else activeTool
                 isDrawing = true
-                erasedSomethingInGesture = false
 
                 val x = event.x
                 val y = event.y
@@ -819,7 +993,18 @@ class BooxInkView @JvmOverloads constructor(
                 smoothedPressure = rawPressure
 
                 if (effectiveTool == PenTool.ERASER) {
-                    handleEraserDown(x, y)
+                    if (activeEraserMode == EraserMode.SELECTION && !isHardwareEraser) {
+                        isFallbackLassoActive = true
+                        fallbackLassoPoints.clear()
+                        fallbackLassoPoints.add(x to y)
+                        fallbackLassoPath.reset()
+                        fallbackLassoPath.moveTo(x, y)
+                        pendingFallbackLassoRect = null
+                        lastFallbackLassoBlitMs = System.currentTimeMillis()
+                    } else {
+                        beginRubEraseGesture(isTailButton = isHardwareEraser)
+                        enqueueEraseSample(x, y)
+                    }
                 } else {
                     currentPoints.clear()
                     currentPoints.add(StrokePoint(x, y, rawPressure))
@@ -854,18 +1039,27 @@ class BooxInkView @JvmOverloads constructor(
                     (event.buttonState and MotionEvent.BUTTON_STYLUS_SECONDARY) != 0
 
                 if (effectiveTool == PenTool.ERASER || hwEraser) {
-                    val hSize = event.historySize
-                    for (h in 0 until hSize) {
-                        handleEraserMove(event.getHistoricalX(idx, h), event.getHistoricalY(idx, h))
+                    if (isFallbackLassoActive) {
+                        val hSize = event.historySize
+                        for (h in 0 until hSize) {
+                            appendFallbackLassoPoint(event.getHistoricalX(idx, h), event.getHistoricalY(idx, h))
+                        }
+                        appendFallbackLassoPoint(event.getX(idx), event.getY(idx))
+                        maybeFlushFallbackLassoBlit()
+                    } else {
+                        val hSize = event.historySize
+                        for (h in 0 until hSize) {
+                            enqueueEraseSample(event.getHistoricalX(idx, h), event.getHistoricalY(idx, h))
+                        }
+                        enqueueEraseSample(event.getX(idx), event.getY(idx))
                     }
-                    handleEraserMove(event.getX(idx), event.getY(idx))
                     return true
                 }
 
                 var dirtyMinX = Float.MAX_VALUE
                 var dirtyMinY = Float.MAX_VALUE
-                var dirtyMaxX = Float.MIN_VALUE
-                var dirtyMaxY = Float.MIN_VALUE
+                var dirtyMaxX = -Float.MAX_VALUE
+                var dirtyMaxY = -Float.MAX_VALUE
                 var maxStrokePx = activeWidthDp * density
 
                 val historySize = event.historySize
@@ -909,7 +1103,16 @@ class BooxInkView @JvmOverloads constructor(
                 activePointerId = MotionEvent.INVALID_POINTER_ID
 
                 if (effectiveTool == PenTool.ERASER) {
-                    handleEraserUp()
+                    if (isFallbackLassoActive) {
+                        isFallbackLassoActive = false
+                        val poly = fallbackLassoPoints.toList()
+                        fallbackLassoPoints.clear()
+                        fallbackLassoPath.reset()
+                        pendingFallbackLassoRect = null
+                        finishFallbackSelectionLasso(poly)
+                    } else {
+                        finishRubEraseGesture()
+                    }
                 } else if (currentPoints.isNotEmpty()) {
                     pushUndoSnapshot()
                     val stroke = InkStroke(
@@ -919,6 +1122,7 @@ class BooxInkView @JvmOverloads constructor(
                         points = currentPoints.toList()
                     )
                     strokes.add(stroke)
+                    strokeBounds.add(StrokeEraserEngine.computeStrokeBounds(stroke, density))
 
                     if (effectiveTool == PenTool.HIGHLIGHTER) {
                         inkCanvas?.drawPath(activeHighlighterPath, highlighterPaint)
@@ -933,6 +1137,57 @@ class BooxInkView @JvmOverloads constructor(
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    private fun appendFallbackLassoPoint(x: Float, y: Float) {
+        val prev = fallbackLassoPoints.lastOrNull()
+        if (prev == null || hypot(x - prev.first, y - prev.second) >= 6f) {
+            fallbackLassoPoints.add(x to y)
+            fallbackLassoPath.lineTo(x, y)
+            if (prev != null) {
+                val pad = (8f * density).toInt()
+                val seg = Rect(
+                    floor(min(prev.first, x)).toInt() - pad,
+                    floor(min(prev.second, y)).toInt() - pad,
+                    ceil(max(prev.first, x)).toInt() + pad,
+                    ceil(max(prev.second, y)).toInt() + pad
+                )
+                pendingFallbackLassoRect = pendingFallbackLassoRect?.apply { union(seg) } ?: seg
+            }
+        }
+    }
+
+    private fun maybeFlushFallbackLassoBlit() {
+        val now = System.currentTimeMillis()
+        val rect = pendingFallbackLassoRect ?: return
+        if (now - lastFallbackLassoBlitMs >= ERASE_BLIT_INTERVAL_MS) {
+            lastFallbackLassoBlitMs = now
+            pendingFallbackLassoRect = null
+            val safe = clampRectToView(rect)
+            if (!safe.isEmpty) {
+                blitDirtyRect(safe, refreshMode = DirtyRefreshMode.FAST_DU)
+            }
+        }
+    }
+
+    private fun finishFallbackSelectionLasso(poly: List<Pair<Float, Float>>) {
+        if (poly.size >= 3) {
+            val res = StrokeEraserEngine.eraseInsideLasso(strokes, poly, density, strokeBounds)
+            if (res.changed) {
+                pushUndoSnapshot()
+                strokes.clear()
+                strokes.addAll(res.strokes)
+                rebuildStrokeBounds()
+                res.dirtyBounds?.let { b ->
+                    val safe = clampRectToView(boundsToRect(b, (14f * density).toInt()))
+                    if (!safe.isEmpty) redrawInkInClipRect(safe) else redrawAllInkToBitmap()
+                } ?: redrawAllInkToBitmap()
+                markDirtyAndScheduleSave()
+                notifyToolbarState()
+            }
+        }
+        blitFullSurface()
+        BooxEpdHelper.refreshQuality(this)
     }
 
     private fun processMoveSampleToBitmap(x: Float, y: Float, pressure: Float): Float {
@@ -1033,7 +1288,14 @@ class BooxInkView @JvmOverloads constructor(
         canvas.drawLine(x0, y0, x1, y1, penPaint)
     }
 
-    // --- Direct SurfaceView Blitting ---
+    // --- Direct SurfaceView Blitting & Clipped Partial Redraws ---
+
+    private enum class DirtyRefreshMode {
+        NONE,
+        FAST_DU,
+        FAST_GU,
+        HANDWRITING_CLEAN
+    }
 
     private fun ensureBitmaps(w: Int, h: Int) {
         if (templateBitmap?.width == w && templateBitmap?.height == h && inkBitmap != null) return
@@ -1047,6 +1309,20 @@ class BooxInkView @JvmOverloads constructor(
         redrawAllInkToBitmap()
     }
 
+    private fun boundsToRect(b: StrokeEraserEngine.BoundsBox, padPx: Int): Rect = Rect(
+        floor(b.minX).toInt() - padPx,
+        floor(b.minY).toInt() - padPx,
+        ceil(b.maxX).toInt() + padPx,
+        ceil(b.maxY).toInt() + padPx
+    )
+
+    private fun clampRectToView(r: Rect): Rect = Rect(
+        r.left.coerceIn(0, width.coerceAtLeast(0)),
+        r.top.coerceIn(0, height.coerceAtLeast(0)),
+        r.right.coerceIn(0, width.coerceAtLeast(0)),
+        r.bottom.coerceIn(0, height.coerceAtLeast(0))
+    )
+
     private fun blitFullSurface() {
         if (!isSurfaceReady) return
         val tpl = templateBitmap ?: return
@@ -1058,26 +1334,19 @@ class BooxInkView @JvmOverloads constructor(
             if (isDrawing && effectiveTool == PenTool.HIGHLIGHTER && !activeHighlighterPath.isEmpty) {
                 canvas.drawPath(activeHighlighterPath, highlighterPaint)
             }
-            if (isLassoActive && !lassoPath.isEmpty) {
-                canvas.drawPath(lassoPath, lassoPaint)
+            if (isFallbackLassoActive && !fallbackLassoPath.isEmpty) {
+                canvas.drawPath(fallbackLassoPath, lassoPaint)
             }
         } finally {
             runCatching { holder.unlockCanvasAndPost(canvas) }
         }
     }
 
-    private fun blitDirtySegment(minX: Float, minY: Float, maxX: Float, maxY: Float, strokePx: Float) {
-        if (!isSurfaceReady) return
+    private fun blitDirtyRect(rect: Rect, refreshMode: DirtyRefreshMode) {
+        if (!isSurfaceReady || rect.isEmpty) return
         val tpl = templateBitmap ?: return
         val ink = inkBitmap ?: return
-        val pad = strokePx + 10f
-        val left = floor(minX - pad).toInt().coerceIn(0, width)
-        val top = floor(minY - pad).toInt().coerceIn(0, height)
-        val right = ceil(maxX + pad).toInt().coerceIn(0, width)
-        val bottom = ceil(maxY + pad).toInt().coerceIn(0, height)
-        if (right <= left || bottom <= top) return
-
-        dirtyRect.set(left, top, right, bottom)
+        dirtyRect.set(rect)
         val canvas = runCatching { holder.lockCanvas(dirtyRect) }.getOrNull() ?: return
         try {
             srcRect.set(dirtyRect)
@@ -1090,16 +1359,36 @@ class BooxInkView @JvmOverloads constructor(
                 canvas.drawPath(activeHighlighterPath, highlighterPaint)
                 canvas.restore()
             }
-            if (isLassoActive && !lassoPath.isEmpty) {
+            if (isFallbackLassoActive && !fallbackLassoPath.isEmpty) {
                 canvas.save()
                 canvas.clipRect(dirtyRect)
-                canvas.drawPath(lassoPath, lassoPaint)
+                canvas.drawPath(fallbackLassoPath, lassoPaint)
                 canvas.restore()
             }
         } finally {
             runCatching { holder.unlockCanvasAndPost(canvas) }
         }
-        BooxEpdHelper.invalidateDirtyFast(this, dirtyRect.left, dirtyRect.top, dirtyRect.right, dirtyRect.bottom)
+        when (refreshMode) {
+            DirtyRefreshMode.NONE -> Unit
+            DirtyRefreshMode.FAST_DU -> BooxEpdHelper.invalidateDirtyDu(this, dirtyRect.left, dirtyRect.top, dirtyRect.right, dirtyRect.bottom)
+            DirtyRefreshMode.FAST_GU -> BooxEpdHelper.invalidateDirtyFast(this, dirtyRect.left, dirtyRect.top, dirtyRect.right, dirtyRect.bottom)
+            DirtyRefreshMode.HANDWRITING_CLEAN -> BooxEpdHelper.invalidateHandwritingRegion(this, dirtyRect.left, dirtyRect.top, dirtyRect.right, dirtyRect.bottom)
+        }
+    }
+
+    private fun blitDirtySegment(minX: Float, minY: Float, maxX: Float, maxY: Float, strokePx: Float) {
+        val pad = strokePx + 10f
+        val r = clampRectToView(
+            Rect(
+                floor(minX - pad).toInt(),
+                floor(minY - pad).toInt(),
+                ceil(maxX + pad).toInt(),
+                ceil(maxY + pad).toInt()
+            )
+        )
+        if (!r.isEmpty) {
+            blitDirtyRect(r, refreshMode = DirtyRefreshMode.FAST_GU)
+        }
     }
 
     private fun redrawTemplateBitmap() {
@@ -1113,6 +1402,31 @@ class BooxInkView @JvmOverloads constructor(
             template = paperTemplate,
             isRtl = isRtlLayout
         )
+    }
+
+    /**
+     * Ultra-fast clipped ink redraw: clears ONLY [clip] on the offscreen inkBitmap and redraws
+     * ONLY the strokes whose cached bounding boxes intersect [clip].
+     */
+    private fun redrawInkInClipRect(clip: Rect) {
+        val c = inkCanvas ?: return
+        if (clip.isEmpty) return
+        val clipBox = StrokeEraserEngine.BoundsBox(
+            clip.left.toFloat(),
+            clip.top.toFloat(),
+            clip.right.toFloat(),
+            clip.bottom.toFloat()
+        )
+        c.save()
+        c.clipRect(clip)
+        c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+        for (i in strokes.indices) {
+            val b = strokeBounds.getOrNull(i)
+            if (b == null || b.intersects(clipBox)) {
+                drawFullStroke(c, strokes[i])
+            }
+        }
+        c.restore()
     }
 
     private fun redrawAllInkToBitmap() {
@@ -1259,5 +1573,6 @@ class BooxInkView @JvmOverloads constructor(
     companion object {
         private const val MAX_UNDO_STEPS = 60
         private const val SAVE_DEBOUNCE_MS = 750L
+        private const val ERASE_BLIT_INTERVAL_MS = 35L
     }
 }

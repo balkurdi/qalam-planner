@@ -201,6 +201,7 @@ enum class MainDestination {
     WEEK,
     MONTH,
     YEAR,
+    HOLIDAYS,
     AGENDA,
     MEETINGS,
     SETTINGS

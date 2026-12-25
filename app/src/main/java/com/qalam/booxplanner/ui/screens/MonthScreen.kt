@@ -14,10 +14,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -25,14 +30,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qalam.booxplanner.date.HijriCalendar
 import com.qalam.booxplanner.date.JordanHolidays
-import com.qalam.booxplanner.model.AppLanguage
 import com.qalam.booxplanner.model.AppSettings
 import com.qalam.booxplanner.model.DayActivitySummary
 import com.qalam.booxplanner.model.HolidayCategory
@@ -241,21 +246,45 @@ fun MonthScreen(
                                     }
                                 }
 
-                                // Bottom: Activity dots / counts
-                                if (activity != null) {
-                                    val markers = buildString {
-                                        if (activity.hasInk) append("✎")
-                                        if (activity.hasNotes) append("📝")
-                                        if (activity.appointmentCount > 0) append("•${activity.appointmentCount}")
-                                        if (activity.meetingCount > 0) append("🎙")
+                                // Bottom: Crisp Vector Icons for Notes, Appointments & Meetings inside the Month cell
+                                val hasAnyActivity = activity != null && (
+                                    activity.hasInk || activity.hasNotes || activity.appointmentCount > 0 || activity.meetingCount > 0
+                                )
+                                if (hasAnyActivity && activity != null) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (activity.hasInk) {
+                                            MonthCellIconChip(
+                                                icon = Icons.Default.Draw,
+                                                count = null,
+                                                tint = BooxColors.InkBlack
+                                            )
+                                        }
+                                        if (activity.hasNotes) {
+                                            MonthCellIconChip(
+                                                icon = Icons.Default.Description,
+                                                count = null,
+                                                tint = BooxColors.Navy
+                                            )
+                                        }
+                                        if (activity.appointmentCount > 0) {
+                                            MonthCellIconChip(
+                                                icon = Icons.Default.Event,
+                                                count = activity.appointmentCount,
+                                                tint = BooxColors.Crimson
+                                            )
+                                        }
+                                        if (activity.meetingCount > 0) {
+                                            MonthCellIconChip(
+                                                icon = Icons.Default.Mic,
+                                                count = activity.meetingCount,
+                                                tint = BooxColors.Forest
+                                            )
+                                        }
                                     }
-                                    Text(
-                                        text = markers,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = BooxColors.SlateDark,
-                                        maxLines = 1
-                                    )
                                 } else {
                                     Spacer(Modifier.height(1.dp))
                                 }
@@ -264,6 +293,38 @@ fun MonthScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MonthCellIconChip(
+    icon: ImageVector,
+    count: Int?,
+    tint: Color
+) {
+    Row(
+        modifier = Modifier
+            .background(BooxColors.PaperWhite, RoundedCornerShape(3.dp))
+            .border(0.9.dp, tint, RoundedCornerShape(3.dp))
+            .padding(horizontal = 3.dp, vertical = 1.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(12.dp)
+        )
+        if (count != null && count > 0) {
+            Text(
+                text = "$count",
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = tint,
+                maxLines = 1
+            )
         }
     }
 }

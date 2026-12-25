@@ -47,10 +47,33 @@ object BooxEpdHelper {
         }
     }
 
+    /**
+     * Ultra-fast Direct Update (DU) partial refresh for live erasing and fallback stroke drawing.
+     * Much faster than GU_FAST/REGAL on Kaleido 3 during rapid drag feedback.
+     */
+    fun invalidateDirtyDu(view: View, left: Int, top: Int, right: Int, bottom: Int) {
+        if (!isBooxDevice) return
+        runCatching {
+            EpdController.invalidate(view, left, top, right, bottom, UpdateMode.DU)
+        }
+    }
+
     fun invalidateDirtyFast(view: View, left: Int, top: Int, right: Int, bottom: Int) {
         if (!isBooxDevice) return
         runCatching {
             EpdController.invalidate(view, left, top, right, bottom, UpdateMode.GU_FAST)
+        }
+    }
+
+    /**
+     * Clean handwriting repaint over a localized region (avoids full-screen flash after erasing/lasso).
+     */
+    fun invalidateHandwritingRegion(view: View, left: Int, top: Int, right: Int, bottom: Int) {
+        if (!isBooxDevice) return
+        runCatching {
+            EpdController.invalidate(view, left, top, right, bottom, UpdateMode.HAND_WRITING_REPAINT_MODE)
+        }.onFailure {
+            runCatching { EpdController.invalidate(view, left, top, right, bottom, UpdateMode.GU_FAST) }
         }
     }
 

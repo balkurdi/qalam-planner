@@ -20,6 +20,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -27,6 +31,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -126,10 +132,7 @@ fun WeekScreen(
                 val dayHolidays = holidaysByDate[day].orEmpty()
                 val activity = activityMap[day.toString()]
 
-                val bg = when {
-                    isWeekend -> BooxColors.WeekendTint
-                    else -> BooxColors.PaperWhite
-                }
+                val bg = if (isWeekend) BooxColors.WeekendTint else BooxColors.PaperWhite
                 val borderColor = when {
                     isToday -> BooxColors.Crimson
                     isSelected -> BooxColors.Navy
@@ -199,44 +202,84 @@ fun WeekScreen(
                         }
                     }
 
-                    // Activity indicators
-                    Column(
-                        horizontalAlignment = Alignment.End,
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        if (activity != null) {
-                            val tags = buildList {
-                                if (activity.hasInk) add(if (lang == AppLanguage.AR) "✎ خط" else "✎ Ink")
-                                if (activity.hasNotes) add(if (lang == AppLanguage.AR) "📝 نص" else "📝 Notes")
-                                if (activity.appointmentCount > 0) {
-                                    add(
-                                        if (lang == AppLanguage.AR) "📅 ${activity.appointmentCount}"
-                                        else "📅 ${activity.appointmentCount}"
-                                    )
-                                }
-                                if (activity.meetingCount > 0) {
-                                    add("🎙 ${activity.meetingCount}")
-                                }
-                            }
-                            tags.forEach { tag ->
-                                Text(
-                                    text = tag,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = BooxColors.SlateDark
+                    // Crisp Vector Icon Badges inside Week Day Box for Notes, Appointments & Meetings
+                    val hasAnyActivity = activity != null && (
+                        activity.hasInk || activity.hasNotes || activity.appointmentCount > 0 || activity.meetingCount > 0
+                    )
+                    if (hasAnyActivity && activity != null) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (activity.hasInk) {
+                                WeekActivityIconBadge(
+                                    icon = Icons.Default.Draw,
+                                    label = if (lang == AppLanguage.AR) "ملاحظة" else "Ink",
+                                    accent = BooxColors.InkBlack
                                 )
                             }
-                        } else {
-                            Text(
-                                text = if (lang == AppLanguage.AR) "فتح ←" else "Open →",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = BooxColors.SlateBorder
-                            )
+                            if (activity.hasNotes) {
+                                WeekActivityIconBadge(
+                                    icon = Icons.Default.Description,
+                                    label = if (lang == AppLanguage.AR) "نص" else "Note",
+                                    accent = BooxColors.Navy
+                                )
+                            }
+                            if (activity.appointmentCount > 0) {
+                                WeekActivityIconBadge(
+                                    icon = Icons.Default.Event,
+                                    label = "${activity.appointmentCount}",
+                                    accent = BooxColors.Crimson
+                                )
+                            }
+                            if (activity.meetingCount > 0) {
+                                WeekActivityIconBadge(
+                                    icon = Icons.Default.Mic,
+                                    label = "${activity.meetingCount}",
+                                    accent = BooxColors.Forest
+                                )
+                            }
                         }
+                    } else {
+                        Text(
+                            text = if (lang == AppLanguage.AR) "فتح ←" else "Open →",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = BooxColors.SlateBorder
+                        )
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun WeekActivityIconBadge(
+    icon: ImageVector,
+    label: String,
+    accent: Color
+) {
+    Row(
+        modifier = Modifier
+            .background(BooxColors.PaperWhite, RoundedCornerShape(5.dp))
+            .border(1.25.dp, accent, RoundedCornerShape(5.dp))
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = accent,
+            modifier = Modifier.size(15.dp)
+        )
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            color = accent,
+            maxLines = 1
+        )
     }
 }
