@@ -66,7 +66,14 @@ fun SettingsScreen(
     onRefreshDeviceCalendars: () -> Unit,
     onCheckOnlineUpdate: (url: String) -> Unit,
     onDownloadAndInstallUpdate: (UpdateReleaseInfo) -> Unit,
-    onPickLocalApkUpdate: () -> Unit
+    onPickLocalApkUpdate: () -> Unit,
+    dayNotesDayCount: Int = 0,
+    externalFolderFileCount: Int = 0,
+    onPickDayNotesZip: () -> Unit = {},
+    onUnlinkDayNotesZip: () -> Unit = {},
+    onPickExternalFolder: () -> Unit = {},
+    onUnlinkExternalFolder: () -> Unit = {},
+    onRefreshExternalSources: () -> Unit = {}
 ) {
     val lang = settings.language
     var apiKeyDraft by remember(settings.geminiApiKey) { mutableStateOf(settings.geminiApiKey) }
@@ -363,6 +370,105 @@ fun SettingsScreen(
                             )
                         }
                     }
+                }
+            }
+        }
+
+        // 6B. Read-Only DayNotes Sync ZIP & External Folder (BOOX Notes / PDF / PNG)
+        BooxCard(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = if (lang == AppLanguage.AR) "قراءة كتابات DayNotes ومجلدات BOOX (للقراءة فقط)"
+                else "Read-Only DayNotes & External Notes Folder",
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = if (lang == AppLanguage.AR)
+                    "اربط ملف daynotes-sync.zip (من Google Drive) أو مجلد تصدير BOOX Notes مرة واحدة لقراءة جميع صفحاتك المكتوبة بخط اليد داخل «مفكرة قلم» وتحويلها لنص ومواعيد عبر Gemini — للقراءة فقط دون تعديل ملفات DayNotes أبداً."
+                else
+                    "Link your DayNotes daynotes-sync.zip (from Google Drive) or BOOX Notes export folder once to continuously view and OCR your handwritten pages read-only — never modifies DayNotes files.",
+                fontSize = 12.sp,
+                color = BooxColors.SlateDark
+            )
+            Spacer(Modifier.height(8.dp))
+
+            // DayNotes Sync/Backup ZIP
+            val hasDnZip = settings.dayNotesSyncZipUri.isNotBlank()
+            Text(
+                text = if (hasDnZip) {
+                    if (lang == AppLanguage.AR)
+                        "✓ ملف DayNotes المربوط: ${settings.dayNotesSyncZipName.ifBlank { "daynotes-sync.zip" }} ($dayNotesDayCount يوم)"
+                    else
+                        "✓ Linked DayNotes ZIP: ${settings.dayNotesSyncZipName.ifBlank { "daynotes-sync.zip" }} ($dayNotesDayCount days)"
+                } else {
+                    if (lang == AppLanguage.AR) "ملف DayNotes: غير مربوط بعد" else "DayNotes Sync ZIP: Not linked yet"
+                },
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (hasDnZip) BooxColors.Forest else BooxColors.SlateDark
+            )
+            Spacer(Modifier.height(6.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                BooxPrimaryButton(
+                    text = if (lang == AppLanguage.AR) "اختيار ملف daynotes-sync.zip" else "Select daynotes-sync.zip",
+                    containerColor = BooxColors.Navy,
+                    onClick = onPickDayNotesZip
+                )
+                if (hasDnZip) {
+                    BooxOutlinedButton(
+                        text = if (lang == AppLanguage.AR) "تحديث الآن" else "Refresh Now",
+                        onClick = onRefreshExternalSources
+                    )
+                    BooxOutlinedButton(
+                        text = if (lang == AppLanguage.AR) "إلغاء الربط" else "Unlink",
+                        borderColor = BooxColors.Crimson,
+                        textColor = BooxColors.Crimson,
+                        onClick = onUnlinkDayNotesZip
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(color = BooxColors.SubtleTint)
+            Spacer(Modifier.height(8.dp))
+
+            // External Folder (BOOX Notes / PDF / PNG)
+            val hasExtFolder = settings.externalNotesTreeUri.isNotBlank()
+            Text(
+                text = if (hasExtFolder) {
+                    if (lang == AppLanguage.AR)
+                        "✓ المجلد الخارجي: ${settings.externalNotesFolderName.ifBlank { "مجلد" }} ($externalFolderFileCount ملف)"
+                    else
+                        "✓ Linked Folder: ${settings.externalNotesFolderName.ifBlank { "Folder" }} ($externalFolderFileCount files)"
+                } else {
+                    if (lang == AppLanguage.AR) "مجلد تصدير BOOX / PDF / صور: غير مربوط" else "BOOX / PDF / Image Export Folder: Not linked"
+                },
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (hasExtFolder) BooxColors.Forest else BooxColors.SlateDark
+            )
+            Spacer(Modifier.height(6.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                BooxOutlinedButton(
+                    text = if (lang == AppLanguage.AR) "اختيار مجلد تصدير خارجي" else "Select Export Folder",
+                    borderColor = BooxColors.Navy,
+                    textColor = BooxColors.Navy,
+                    onClick = onPickExternalFolder
+                )
+                if (hasExtFolder) {
+                    BooxOutlinedButton(
+                        text = if (lang == AppLanguage.AR) "إلغاء ربط المجلد" else "Unlink Folder",
+                        borderColor = BooxColors.Crimson,
+                        textColor = BooxColors.Crimson,
+                        onClick = onUnlinkExternalFolder
+                    )
                 }
             }
         }

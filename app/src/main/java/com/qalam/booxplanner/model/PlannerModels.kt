@@ -174,7 +174,11 @@ data class AppSettings(
     val selectedCalendarId: Long? = null,
     val selectedCalendarName: String? = null,
     val updateFeedUrl: String = "https://raw.githubusercontent.com/balkurdi/qalam-planner/updates/update.json",
-    val hideBottomSystemNavBar: Boolean = true
+    val hideBottomSystemNavBar: Boolean = true,
+    val externalNotesTreeUri: String = "",
+    val externalNotesFolderName: String = "",
+    val dayNotesSyncZipUri: String = "",
+    val dayNotesSyncZipName: String = ""
 )
 
 enum class HolidayCategory {

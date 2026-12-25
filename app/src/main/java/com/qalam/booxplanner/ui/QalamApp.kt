@@ -1,6 +1,7 @@
 package com.qalam.booxplanner.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -43,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -61,11 +63,17 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.qalam.booxplanner.BuildConfig
 import com.qalam.booxplanner.ai.GeminiClient
 import com.qalam.booxplanner.audio.MeetingAudioController
 import com.qalam.booxplanner.audio.RecorderState
 import com.qalam.booxplanner.calendar.DeviceCalendarSync
+import com.qalam.booxplanner.data.DayNotesZipReader
+import com.qalam.booxplanner.data.ExternalNoteFile
+import com.qalam.booxplanner.data.ExternalNotesManager
 import com.qalam.booxplanner.data.PlannerRepository
 import com.qalam.booxplanner.date.HijriCalendar
 import com.qalam.booxplanner.model.AppLanguage
@@ -155,6 +163,11 @@ fun QalamApp(
     var availableUpdate by remember { mutableStateOf<UpdateReleaseInfo?>(null) }
     var updateDownloadProgress by remember { mutableStateOf<Int?>(null) }
 
+    // Read-Only DayNotes Sync ZIP & External Notes Folder state (strictly read-only!)
+    var dayNotesArchive by remember { mutableStateOf<DayNotesZipReader.DnArchive?>(null) }
+    var externalFolderFiles by remember { mutableStateOf<List<ExternalNoteFile>>(emptyList()) }
+    var isExternalScanning by remember { mutableStateOf(false) }
+
     // Device Calendar permission & calendars
     var hasCalendarPerm by remember { mutableStateOf(DeviceCalendarSync.hasCalendarPermissions(context)) }
     var deviceCalendars by remember { mutableStateOf<List<DeviceCalendarInfo>>(emptyList()) }
@@ -203,6 +216,41 @@ fun QalamApp(
         }
     }
 
+    fun refreshExternalSources(force: Boolean = false) {
+        val zipUri = settings.dayNotesSyncZipUri
+        val folderUri = settings.externalNotesTreeUri
+        if (zipUri.isBlank() && folderUri.isBlank()) return
+        scope.launch {
+            isExternalScanning = true
+            if (zipUri.isNotBlank()) {
+                val shouldRead = force || dayNotesArchive == null || withContext(Dispatchers.IO) {
+                    val meta = DayNotesZipReader.queryRemoteMeta(context, Uri.parse(zipUri))
+                    meta.isBlank() || meta != dayNotesArchive?.remoteMeta
+                }
+                if (shouldRead) {
+                    val res = withContext(Dispatchers.IO) { DayNotesZipReader.readFromUri(context, zipUri) }
+                    res.onSuccess { arch -> dayNotesArchive = arch }
+                }
+            }
+            if (folderUri.isNotBlank()) {
+                val res = withContext(Dispatchers.IO) { ExternalNotesManager.scanLinkedFolder(context, folderUri) }
+                res.onSuccess { list -> externalFolderFiles = list }
+            }
+            isExternalScanning = false
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, settings.dayNotesSyncZipUri, settings.externalNotesTreeUri) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshExternalSources(force = false)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     suspend fun reloadDayData(date: LocalDate) {
         val iso = date.toString()
         dayPages = repository.getPagesForDate(iso, settings.defaultTemplate)
@@ -229,6 +277,7 @@ fun QalamApp(
         if (hasCalendarPerm) {
             deviceCalendars = withContext(Dispatchers.IO) { DeviceCalendarSync.listWritableCalendars(context) }
         }
+        refreshExternalSources(force = true)
     }
 
     LaunchedEffect(selectedDate) {
@@ -335,6 +384,60 @@ fun QalamApp(
         }
     }
 
+    val dayNotesZipPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        scope.launch {
+            val name = withContext(Dispatchers.IO) { DayNotesZipReader.resolveZipDisplayName(context, uri) }
+            updateSettings(settings.copy(dayNotesSyncZipUri = uri.toString(), dayNotesSyncZipName = name))
+            isExternalScanning = true
+            val res = withContext(Dispatchers.IO) { DayNotesZipReader.readFromUri(context, uri.toString()) }
+            isExternalScanning = false
+            res.onSuccess { arch ->
+                dayNotesArchive = arch
+                showBanner(
+                    if (settings.language == AppLanguage.AR)
+                        "✓ تم ربط $name للقراءة فقط (${arch.days.size} يوم مكتوب من DayNotes)."
+                    else
+                        "✓ Linked $name read-only (${arch.days.size} DayNotes day(s))."
+                )
+            }.onFailure { err ->
+                showBanner("✗ ${err.message}")
+            }
+        }
+    }
+
+    val externalFolderPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        scope.launch {
+            val folderName = withContext(Dispatchers.IO) { ExternalNotesManager.resolveFolderDisplayName(context, uri) }
+            updateSettings(settings.copy(externalNotesTreeUri = uri.toString(), externalNotesFolderName = folderName))
+            isExternalScanning = true
+            val res = withContext(Dispatchers.IO) { ExternalNotesManager.scanLinkedFolder(context, uri.toString()) }
+            isExternalScanning = false
+            res.onSuccess { files ->
+                externalFolderFiles = files
+                showBanner(
+                    if (settings.language == AppLanguage.AR)
+                        "✓ تم ربط مجلد «$folderName» (${files.size} ملف)."
+                    else
+                        "✓ Linked folder \"$folderName\" (${files.size} file(s))."
+                )
+            }.onFailure { err ->
+                showBanner("✗ ${err.message}")
+            }
+        }
+    }
+
     val localApkLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -424,6 +527,12 @@ fun QalamApp(
                 aiBusyMessage = aiBusyMessage,
                 hasGlobalOverlay = pendingExtractedItems != null,
                 isFocusWritingMode = isFocusWritingMode,
+                dayNotesArchive = dayNotesArchive,
+                externalFolderFiles = externalFolderFiles,
+                isExternalScanning = isExternalScanning,
+                onPickDayNotesZip = { dayNotesZipPickerLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
+                onPickExternalFolder = { externalFolderPickerLauncher.launch(null) },
+                onRefreshExternalSources = { refreshExternalSources(force = true) },
                 onToggleFocusWritingMode = { isFocusWritingMode = !isFocusWritingMode },
                 onSelectDate = {
                     selectedDate = it
@@ -858,6 +967,22 @@ fun QalamApp(
                 },
                 onPickLocalApkUpdate = {
                     localApkLauncher.launch(arrayOf("application/vnd.android.package-archive", "*/*"))
+                },
+                dayNotesDayCount = dayNotesArchive?.days?.size ?: 0,
+                externalFolderFileCount = externalFolderFiles.size,
+                onPickDayNotesZip = { dayNotesZipPickerLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
+                onUnlinkDayNotesZip = {
+                    dayNotesArchive = null
+                    updateSettings(settings.copy(dayNotesSyncZipUri = "", dayNotesSyncZipName = ""))
+                },
+                onPickExternalFolder = { externalFolderPickerLauncher.launch(null) },
+                onUnlinkExternalFolder = {
+                    externalFolderFiles = emptyList()
+                    updateSettings(settings.copy(externalNotesTreeUri = "", externalNotesFolderName = ""))
+                },
+                onRefreshExternalSources = {
+                    refreshExternalSources(force = true)
+                    showBanner(if (lang == AppLanguage.AR) "جارٍ تحديث ملاحظات DayNotes والمجلد الخارجي..." else "Refreshing DayNotes & external folder...")
                 }
             )
         }

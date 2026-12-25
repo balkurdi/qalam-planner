@@ -50,7 +50,11 @@ class SettingsStore(context: Context) {
             selectedCalendarId = if (calIdRaw >= 0L) calIdRaw else null,
             selectedCalendarName = prefs.getString(KEY_CALENDAR_NAME, null),
             updateFeedUrl = effectiveUpdateUrl,
-            hideBottomSystemNavBar = prefs.getBoolean(KEY_HIDE_BOTTOM_NAV, true)
+            hideBottomSystemNavBar = prefs.getBoolean(KEY_HIDE_BOTTOM_NAV, true),
+            externalNotesTreeUri = prefs.getString(KEY_EXTERNAL_NOTES_URI, "") ?: "",
+            externalNotesFolderName = prefs.getString(KEY_EXTERNAL_NOTES_FOLDER_NAME, "") ?: "",
+            dayNotesSyncZipUri = prefs.getString(KEY_DAYNOTES_ZIP_URI, "") ?: "",
+            dayNotesSyncZipName = prefs.getString(KEY_DAYNOTES_ZIP_NAME, "") ?: ""
         )
     }
 
@@ -68,6 +72,10 @@ class SettingsStore(context: Context) {
             .putString(KEY_CALENDAR_NAME, settings.selectedCalendarName)
             .putString(KEY_UPDATE_FEED_URL, settings.updateFeedUrl.trim().ifBlank { DEFAULT_UPDATE_FEED_URL })
             .putBoolean(KEY_HIDE_BOTTOM_NAV, settings.hideBottomSystemNavBar)
+            .putString(KEY_EXTERNAL_NOTES_URI, settings.externalNotesTreeUri.trim())
+            .putString(KEY_EXTERNAL_NOTES_FOLDER_NAME, settings.externalNotesFolderName.trim())
+            .putString(KEY_DAYNOTES_ZIP_URI, settings.dayNotesSyncZipUri.trim())
+            .putString(KEY_DAYNOTES_ZIP_NAME, settings.dayNotesSyncZipName.trim())
             .apply()
     }
 
@@ -88,5 +96,9 @@ class SettingsStore(context: Context) {
         private const val KEY_CALENDAR_NAME = "selected_calendar_name"
         private const val KEY_UPDATE_FEED_URL = "update_feed_url"
         private const val KEY_HIDE_BOTTOM_NAV = "hide_bottom_system_nav_bar"
+        private const val KEY_EXTERNAL_NOTES_URI = "external_notes_tree_uri"
+        private const val KEY_EXTERNAL_NOTES_FOLDER_NAME = "external_notes_folder_name"
+        private const val KEY_DAYNOTES_ZIP_URI = "daynotes_sync_zip_uri"
+        private const val KEY_DAYNOTES_ZIP_NAME = "daynotes_sync_zip_name"
     }
 }

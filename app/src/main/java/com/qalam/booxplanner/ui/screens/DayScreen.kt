@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.LinearScale
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
@@ -74,6 +75,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.qalam.booxplanner.data.DayNotesZipReader
+import com.qalam.booxplanner.data.ExternalNoteFile
 import com.qalam.booxplanner.date.HijriCalendar
 import com.qalam.booxplanner.date.JordanHolidays
 import com.qalam.booxplanner.ink.BooxInkView
@@ -93,6 +96,7 @@ import com.qalam.booxplanner.ui.components.BooxCard
 import com.qalam.booxplanner.ui.components.BooxChip
 import com.qalam.booxplanner.ui.components.BooxOutlinedButton
 import com.qalam.booxplanner.ui.components.BooxPrimaryButton
+import com.qalam.booxplanner.ui.components.ExternalNotesViewerDialog
 import com.qalam.booxplanner.ui.components.HolidayBanner
 import com.qalam.booxplanner.ui.i18n.QalamStrings
 import com.qalam.booxplanner.ui.theme.BooxColors
@@ -116,6 +120,12 @@ fun DayScreen(
     aiBusyMessage: String?,
     hasGlobalOverlay: Boolean = false,
     isFocusWritingMode: Boolean = false,
+    dayNotesArchive: DayNotesZipReader.DnArchive? = null,
+    externalFolderFiles: List<ExternalNoteFile> = emptyList(),
+    isExternalScanning: Boolean = false,
+    onPickDayNotesZip: () -> Unit = {},
+    onPickExternalFolder: () -> Unit = {},
+    onRefreshExternalSources: () -> Unit = {},
     onToggleFocusWritingMode: () -> Unit = {},
     onSelectDate: (LocalDate) -> Unit,
     onSelectPageIndex: (Int) -> Unit,
@@ -163,8 +173,14 @@ fun DayScreen(
     var showClearDialogStep1 by remember { mutableStateOf(false) }
     var showClearDialogStep2 by remember { mutableStateOf(false) }
     var showDatePickerDialog by remember { mutableStateOf(false) }
+    var showExternalReaderDialog by remember { mutableStateOf(false) }
     var activeSubTab by remember { mutableStateOf(DaySubTab.CANVAS) }
     var showLandscapeSidePanel by remember { mutableStateOf(false) }
+
+    val hasDayNotesForToday = dayNotesArchive?.days?.containsKey(dateIso) == true
+    val dayExternalCount = remember(externalFolderFiles, dateIso, hasDayNotesForToday) {
+        (if (hasDayNotesForToday) 1 else 0) + externalFolderFiles.count { it.matchedDateIso == dateIso }
+    }
 
     // Appointment modal state
     var editingAppointment by remember { mutableStateOf<Appointment?>(null) }
@@ -199,6 +215,7 @@ fun DayScreen(
         showClearDialogStep1 ||
         showClearDialogStep2 ||
         showDatePickerDialog ||
+        showExternalReaderDialog ||
         showNewAppointmentDialog ||
         editingAppointment != null
 
@@ -269,6 +286,37 @@ fun DayScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    // Read-Only DayNotes / External Notes Quick Button
+                    Row(
+                        modifier = Modifier
+                            .background(
+                                if (dayExternalCount > 0) BooxColors.Navy else BooxColors.PaperWhite,
+                                RoundedCornerShape(6.dp)
+                            )
+                            .border(
+                                1.25.dp,
+                                if (dayExternalCount > 0) BooxColors.Navy else BooxColors.SlateBorder,
+                                RoundedCornerShape(6.dp)
+                            )
+                            .clickable { showExternalReaderDialog = true }
+                            .padding(horizontal = 7.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MenuBook,
+                            contentDescription = "DayNotes",
+                            tint = if (dayExternalCount > 0) BooxColors.PaperWhite else BooxColors.Navy,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (dayExternalCount > 0) "DayNotes ($dayExternalCount)" else "DayNotes",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (dayExternalCount > 0) BooxColors.PaperWhite else BooxColors.Navy,
+                            maxLines = 1
+                        )
+                    }
                     BooxOutlinedButton(
                         text = QalamStrings.today(lang),
                         onClick = {
@@ -714,6 +762,34 @@ fun DayScreen(
                 inkViewRef?.flushPendingSave()
                 onSelectDate(picked)
             }
+        )
+    }
+
+    if (showExternalReaderDialog) {
+        ExternalNotesViewerDialog(
+            selectedDateIso = dateIso,
+            dayNotesZipName = settings.dayNotesSyncZipName.ifBlank { "daynotes-sync.zip" },
+            isDayNotesZipLinked = settings.dayNotesSyncZipUri.isNotBlank(),
+            dayNotesArchive = dayNotesArchive,
+            linkedFolderName = settings.externalNotesFolderName.ifBlank { "External Folder" },
+            isFolderLinked = settings.externalNotesTreeUri.isNotBlank(),
+            allExternalFiles = externalFolderFiles,
+            isScanning = isExternalScanning,
+            lang = lang,
+            onDismiss = { showExternalReaderDialog = false },
+            onPickDayNotesZip = onPickDayNotesZip,
+            onPickFolder = onPickExternalFolder,
+            onRefreshAll = onRefreshExternalSources,
+            onRunOcrOnPng = onRunHandwritingOcr,
+            onCopyTextToDailyNote = { importedText ->
+                val merged = if (dailyNoteText.isBlank()) importedText else "$dailyNoteText\n\n$importedText"
+                onUpdateDailyNoteText(merged)
+                onShowMessage(
+                    if (lang == AppLanguage.AR) "تم نسخ النص إلى ملاحظات اليوم."
+                    else "Copied text into Daily Notes."
+                )
+            },
+            onExtractAppointmentsFromText = onExtractFromDailyNotes
         )
     }
 

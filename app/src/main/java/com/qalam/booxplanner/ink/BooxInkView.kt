@@ -444,6 +444,8 @@ class BooxInkView @JvmOverloads constructor(
         return r
     }
 
+    private val lastAppliedScreenLoc = IntArray(2)
+
     private fun initOnyxRawDrawingIfSupported() {
         if (!BooxEpdHelper.isBooxDevice) {
             onHardwareInkStatusChanged?.invoke(false)
@@ -454,8 +456,11 @@ class BooxInkView @JvmOverloads constructor(
         runCatching {
             val existing = touchHelper
             val limit = computeCurrentLimitRect()
+            val loc = IntArray(2).also { getLocationOnScreen(it) }
             if (existing != null && isOnyxRawActive) {
-                if (limit != lastAppliedLimitRect) pushLimitRectIfChanged()
+                if (limit != lastAppliedLimitRect || !loc.contentEquals(lastAppliedScreenLoc)) {
+                    pushLimitRectIfChanged()
+                }
                 onHardwareInkStatusChanged?.invoke(true)
                 return
             }
@@ -464,13 +469,14 @@ class BooxInkView @JvmOverloads constructor(
                 touchHelper = it
             }
             lastAppliedLimitRect.set(limit)
+            lastAppliedScreenLoc[0] = loc[0]
+            lastAppliedScreenLoc[1] = loc[1]
             helper.setLimitRect(limit, emptyList())
             helper.enableSideBtnErase(true)
             helper.enableFingerTouch(!stylusOnly)
             helper.setFilterRepeatMovePoint(true)
             @Suppress("DEPRECATION")
-            helper.setPenUpRefreshEnabled(true)
-            helper.setPenUpRefreshTimeMs(1500)
+            helper.setPenUpRefreshEnabled(false)
             helper.openRawDrawing()
             isOnyxRawActive = true
             onHardwareInkStatusChanged?.invoke(true)
@@ -486,11 +492,20 @@ class BooxInkView @JvmOverloads constructor(
         val helper = touchHelper ?: return
         if (!isOnyxRawActive || !isViewReady || isRawPenDown) return
         val limit = computeCurrentLimitRect()
-        if (limit == lastAppliedLimitRect) return
+        val loc = IntArray(2).also { getLocationOnScreen(it) }
+        if (limit == lastAppliedLimitRect && loc.contentEquals(lastAppliedScreenLoc)) return
         runCatching {
             lastAppliedLimitRect.set(limit)
+            lastAppliedScreenLoc[0] = loc[0]
+            lastAppliedScreenLoc[1] = loc[1]
+            // Onyx TouchHelper only honors a new limitRect after closeRawDrawing() + openRawDrawing()
             pauseRawDrawingInternal()
+            helper.closeRawDrawing()
             helper.setLimitRect(limit, emptyList())
+            helper.openRawDrawing()
+            helper.enableSideBtnErase(true)
+            @Suppress("DEPRECATION")
+            helper.setPenUpRefreshEnabled(false)
             syncOnyxRawDrawingState()
         }
     }
