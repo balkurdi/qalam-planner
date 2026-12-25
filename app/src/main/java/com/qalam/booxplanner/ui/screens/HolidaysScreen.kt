@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Celebration
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -45,6 +46,7 @@ import com.qalam.booxplanner.ui.components.BooxOutlinedButton
 import com.qalam.booxplanner.ui.i18n.QalamStrings
 import com.qalam.booxplanner.ui.theme.BooxColors
 import java.time.LocalDate
+import java.time.Period
 import java.time.temporal.ChronoUnit
 
 @Composable
@@ -166,16 +168,10 @@ fun HolidaysScreen(
 
         // 2. Next Upcoming Holiday Countdown Card
         nextUpcoming?.let { next ->
-            val isOngoing = !today.isBefore(next.startDate) && !today.isAfter(next.endDate)
-            val daysUntil = ChronoUnit.DAYS.between(today, next.startDate).toInt()
             val isNational = next.category == HolidayCategory.NATIONAL
             val accent = if (isNational) BooxColors.NationalHolidayFg else BooxColors.ReligiousHolidayFg
             val bg = if (isNational) BooxColors.NationalHolidayBg else BooxColors.ReligiousHolidayBg
-            val countdownLabel = when {
-                isOngoing -> if (lang == AppLanguage.AR) "اليوم!" else "Today!"
-                daysUntil == 1 -> if (lang == AppLanguage.AR) "غداً" else "Tomorrow"
-                else -> if (lang == AppLanguage.AR) "بعد $daysUntil يوماً" else "In $daysUntil days"
-            }
+            val countdownLabel = formatHolidayCountdown(today, next.startDate, next.endDate, lang)
 
             Row(
                 modifier = Modifier
@@ -207,11 +203,19 @@ fun HolidaysScreen(
                         color = BooxColors.Navy
                     )
                 }
-                Box(
+                Row(
                     modifier = Modifier
                         .background(accent, RoundedCornerShape(5.dp))
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    Icon(
+                        imageVector = Icons.Default.Schedule,
+                        contentDescription = null,
+                        tint = BooxColors.PaperWhite,
+                        modifier = Modifier.size(14.dp)
+                    )
                     Text(
                         text = countdownLabel,
                         fontSize = 12.sp,
@@ -222,7 +226,7 @@ fun HolidaysScreen(
             }
         }
 
-        // 3. Scrollable List of Grouped Holidays for Selected Year
+        // 3. Scrollable List of Grouped Holidays — EACH with a Clear Countdown Timer Badge!
         LazyColumn(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -233,18 +237,19 @@ fun HolidaysScreen(
                 val fg = if (isNational) BooxColors.NationalHolidayFg else BooxColors.ReligiousHolidayFg
                 val bg = if (isNational) BooxColors.NationalHolidayBg else BooxColors.ReligiousHolidayBg
                 val isPast = h.endDate.isBefore(today)
-                val isToday = !today.isBefore(h.startDate) && !today.isAfter(h.endDate)
+                val isOngoing = !today.isBefore(h.startDate) && !today.isAfter(h.endDate)
+                val countdownText = formatHolidayCountdown(today, h.startDate, h.endDate, lang)
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(
-                            if (isToday) bg else BooxColors.PaperWhite,
+                            if (isOngoing) bg else BooxColors.PaperWhite,
                             RoundedCornerShape(6.dp)
                         )
                         .border(
-                            if (isToday) 2.dp else 1.25.dp,
-                            if (isToday) fg else BooxColors.BorderStrong,
+                            if (isOngoing) 2.dp else 1.25.dp,
+                            if (isOngoing) fg else BooxColors.BorderStrong,
                             RoundedCornerShape(6.dp)
                         )
                         .clickable { onJumpToDay(h.startDate) }
@@ -285,23 +290,131 @@ fun HolidaysScreen(
                         )
                     }
 
-                    if (h.isOfficialHoliday) {
-                        Box(
+                    // Right column: Countdown Timer Badge + Official Holiday badge
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
                             modifier = Modifier
-                                .border(1.dp, fg, RoundedCornerShape(4.dp))
-                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                                .background(
+                                    when {
+                                        isOngoing -> fg
+                                        isPast -> BooxColors.SubtleTint
+                                        else -> BooxColors.PaperWhite
+                                    },
+                                    RoundedCornerShape(5.dp)
+                                )
+                                .border(
+                                    1.25.dp,
+                                    when {
+                                        isOngoing -> fg
+                                        isPast -> BooxColors.SlateBorder
+                                        else -> BooxColors.Navy
+                                    },
+                                    RoundedCornerShape(5.dp)
+                                )
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
+                            Icon(
+                                imageVector = Icons.Default.Schedule,
+                                contentDescription = null,
+                                tint = when {
+                                    isOngoing -> BooxColors.PaperWhite
+                                    isPast -> BooxColors.SlateDark
+                                    else -> BooxColors.Navy
+                                },
+                                modifier = Modifier.size(13.dp)
+                            )
                             Text(
-                                text = QalamStrings.officialHolidayBadge(lang),
+                                text = countdownText,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = fg
+                                color = when {
+                                    isOngoing -> BooxColors.PaperWhite
+                                    isPast -> BooxColors.SlateDark
+                                    else -> BooxColors.Navy
+                                }
                             )
+                        }
+                        if (h.isOfficialHoliday) {
+                            Box(
+                                modifier = Modifier
+                                    .border(1.dp, fg, RoundedCornerShape(4.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = QalamStrings.officialHolidayBadge(lang),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = fg
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+private fun formatHolidayCountdown(
+    today: LocalDate,
+    startDate: LocalDate,
+    endDate: LocalDate,
+    lang: AppLanguage
+): String {
+    if (!today.isBefore(startDate) && !today.isAfter(endDate)) {
+        return if (lang == AppLanguage.AR) "اليوم!" else "Today!"
+    }
+    if (endDate.isBefore(today)) {
+        val ago = ChronoUnit.DAYS.between(endDate, today).toInt()
+        return if (lang == AppLanguage.AR) {
+            when (ago) {
+                1 -> "مضى يوم"
+                2 -> "مضى يومان"
+                in 3..10 -> "مضت $ago أيام"
+                else -> "مضى $ago يوماً"
+            }
+        } else {
+            "${ago}d ago"
+        }
+    }
+    val totalDays = ChronoUnit.DAYS.between(today, startDate).toInt()
+    if (totalDays == 1) return if (lang == AppLanguage.AR) "غداً (باقي يوم)" else "Tomorrow (1d)"
+    if (totalDays < 30) {
+        return if (lang == AppLanguage.AR) {
+            when (totalDays) {
+                2 -> "باقي يومان"
+                in 3..10 -> "باقي $totalDays أيام"
+                else -> "باقي $totalDays يوماً"
+            }
+        } else {
+            "In $totalDays days"
+        }
+    }
+    val period = Period.between(today, startDate)
+    val months = period.years * 12 + period.months
+    val days = period.days
+    return if (lang == AppLanguage.AR) {
+        val mPart = when (months) {
+            1 -> "شهر"
+            2 -> "شهران"
+            in 3..10 -> "$months أشهر"
+            else -> "$months شهراً"
+        }
+        val dPart = when (days) {
+            0 -> ""
+            1 -> " ويوم"
+            2 -> " ويومان"
+            in 3..10 -> " و$days أيام"
+            else -> " و$days يوماً"
+        }
+        "باقي $mPart$dPart ($totalDays ي)"
+    } else {
+        if (days == 0) "In ${months}mo (${totalDays}d)" else "In ${months}mo ${days}d (${totalDays}d)"
     }
 }
 

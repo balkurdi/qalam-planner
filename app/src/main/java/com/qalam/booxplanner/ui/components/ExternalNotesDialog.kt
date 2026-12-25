@@ -130,8 +130,8 @@ fun ExternalNotesViewerDialog(
                     )
                     Column {
                         Text(
-                            text = if (lang == AppLanguage.AR) "قراءة ملاحظات DayNotes وملفات BOOX (للقراءة فقط)"
-                            else "DayNotes & External Handwritten Notes (Read-Only)",
+                            text = if (lang == AppLanguage.AR) "مزامنة DayNotes الفورية وملفات BOOX"
+                            else "Instant DayNotes Sync & External Notes",
                             fontWeight = FontWeight.Bold,
                             fontSize = 15.sp,
                             color = BooxColors.InkBlack,
@@ -140,9 +140,9 @@ fun ExternalNotesViewerDialog(
                         )
                         Text(
                             text = if (lang == AppLanguage.AR)
-                                "وضع القراءة فقط — لا يعدّل ملفات DayNotes أبداً"
+                                "مزامنة فورية (قراءة وكتابة) عبر daynotes-sync.zip — الأحدث يفوز لكل يوم"
                             else
-                                "Strictly read-only — never modifies DayNotes files",
+                                "Instant bidirectional (Read & Write) sync via daynotes-sync.zip — newest wins per day",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = BooxColors.Forest

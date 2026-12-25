@@ -374,20 +374,20 @@ fun SettingsScreen(
             }
         }
 
-        // 6B. Read-Only DayNotes Sync ZIP & External Folder (BOOX Notes / PDF / PNG)
+        // 6B. Instant Bidirectional Read & Write Sync with DayNotes + External Folder
         BooxCard(modifier = Modifier.fillMaxWidth()) {
             Text(
-                text = if (lang == AppLanguage.AR) "قراءة كتابات DayNotes ومجلدات BOOX (للقراءة فقط)"
-                else "Read-Only DayNotes & External Notes Folder",
+                text = if (lang == AppLanguage.AR) "المزامنة الفورية مع DayNotes (قراءة وكتابة) ومجلدات BOOX"
+                else "Instant Bidirectional Sync with DayNotes (Read & Write)",
                 fontWeight = FontWeight.Bold,
                 fontSize = 15.sp
             )
             Spacer(Modifier.height(4.dp))
             Text(
                 text = if (lang == AppLanguage.AR)
-                    "اربط ملف daynotes-sync.zip (من Google Drive) أو مجلد تصدير BOOX Notes مرة واحدة لقراءة جميع صفحاتك المكتوبة بخط اليد داخل «مفكرة قلم» وتحويلها لنص ومواعيد عبر Gemini — للقراءة فقط دون تعديل ملفات DayNotes أبداً."
+                    "اربط ملف daynotes-sync.zip (من Google Drive) مرة واحدة للمزامنة الفورية بالاتجاهين: ما تكتبه في DayNotes يظهر مباشرة في «مفكرة قلم»، وما تكتبه هنا يُحفظ تلقائياً في daynotes-sync.zip (مع حفظ كل مهام وأسماء وصور DayNotes ونسخة أمان قبل كل كتابة)."
                 else
-                    "Link your DayNotes daynotes-sync.zip (from Google Drive) or BOOX Notes export folder once to continuously view and OCR your handwritten pages read-only — never modifies DayNotes files.",
+                    "Link daynotes-sync.zip (on Google Drive) once for instant two-way sync: pages written in DayNotes appear here, and strokes written here push back automatically while preserving all DayNotes checkboxes, labels, images, and safety backups.",
                 fontSize = 12.sp,
                 color = BooxColors.SlateDark
             )

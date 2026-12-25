@@ -40,6 +40,14 @@ object JordanHolidays {
                 isOfficialHoliday = false
             ),
             JordanHoliday(
+                id = "jo_mothers_day_$year",
+                nameEn = "Mother's Day",
+                nameAr = "عيد الأم",
+                category = HolidayCategory.NATIONAL,
+                date = LocalDate.of(year, 3, 21),
+                isOfficialHoliday = false
+            ),
+            JordanHoliday(
                 id = "jo_flag_day_$year",
                 nameEn = "Jordan Flag Day",
                 nameAr = "يوم العلم الأردني",

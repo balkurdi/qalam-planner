@@ -123,6 +123,7 @@ fun DayScreen(
     dayNotesArchive: DayNotesZipReader.DnArchive? = null,
     externalFolderFiles: List<ExternalNoteFile> = emptyList(),
     isExternalScanning: Boolean = false,
+    syncReloadToken: Int = 0,
     onPickDayNotesZip: () -> Unit = {},
     onPickExternalFolder: () -> Unit = {},
     onRefreshExternalSources: () -> Unit = {},
@@ -461,6 +462,7 @@ fun DayScreen(
                     pages = pages,
                     safeIndex = safeIndex,
                     currentPage = currentPage,
+                    syncReloadToken = syncReloadToken,
                     activeTemplate = activeTemplate,
                     activeTool = activeTool,
                     activeInkColor = activeInkColor,
@@ -830,6 +832,7 @@ private fun ColumnScope.IconHandwritingWorkspace(
     pages: List<HandwritingPage>,
     safeIndex: Int,
     currentPage: HandwritingPage?,
+    syncReloadToken: Int,
     activeTemplate: PaperTemplate,
     activeTool: PenTool,
     activeInkColor: Int,
@@ -1174,7 +1177,7 @@ private fun ColumnScope.IconHandwritingWorkspace(
                 view.setRtlLayout(isRtl)
                 view.setOverlayPaused(isOverlayPaused)
                 if (currentPage != null) {
-                    view.loadPage(pageKey, currentPage.template, currentPage.strokes)
+                    view.loadPage(pageKey, currentPage.template, currentPage.strokes, syncReloadToken)
                 }
                 if (view.getPaperTemplate() != activeTemplate) {
                     view.setPaperTemplate(activeTemplate, triggerSave = false)

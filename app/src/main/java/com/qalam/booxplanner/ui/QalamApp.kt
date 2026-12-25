@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Celebration
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -71,6 +72,7 @@ import com.qalam.booxplanner.ai.GeminiClient
 import com.qalam.booxplanner.audio.MeetingAudioController
 import com.qalam.booxplanner.audio.RecorderState
 import com.qalam.booxplanner.calendar.DeviceCalendarSync
+import com.qalam.booxplanner.data.DayNotesBidirectionalSync
 import com.qalam.booxplanner.data.DayNotesZipReader
 import com.qalam.booxplanner.data.ExternalNoteFile
 import com.qalam.booxplanner.data.ExternalNotesManager
@@ -163,10 +165,11 @@ fun QalamApp(
     var availableUpdate by remember { mutableStateOf<UpdateReleaseInfo?>(null) }
     var updateDownloadProgress by remember { mutableStateOf<Int?>(null) }
 
-    // Read-Only DayNotes Sync ZIP & External Notes Folder state (strictly read-only!)
+    // Instant Bidirectional DayNotes Sync ZIP (Read & Write) & External Notes Folder state
     var dayNotesArchive by remember { mutableStateOf<DayNotesZipReader.DnArchive?>(null) }
     var externalFolderFiles by remember { mutableStateOf<List<ExternalNoteFile>>(emptyList()) }
     var isExternalScanning by remember { mutableStateOf(false) }
+    var syncReloadToken by remember { mutableIntStateOf(0) }
 
     // Device Calendar permission & calendars
     var hasCalendarPerm by remember { mutableStateOf(DeviceCalendarSync.hasCalendarPermissions(context)) }
@@ -174,6 +177,7 @@ fun QalamApp(
     var pendingCalendarSyncAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     var noteSaveJob by remember { mutableStateOf<Job?>(null) }
+    var autoSyncJob by remember { mutableStateOf<Job?>(null) }
 
     fun showBanner(msg: String) {
         statusBanner = msg
@@ -216,21 +220,96 @@ fun QalamApp(
         }
     }
 
-    fun refreshExternalSources(force: Boolean = false) {
+    suspend fun reloadDayData(date: LocalDate) {
+        val iso = date.toString()
+        dayPages = repository.getPagesForDate(iso, settings.defaultTemplate)
+        currentPageIndex = currentPageIndex.coerceIn(0, (dayPages.size - 1).coerceAtLeast(0))
+        dailyNoteText = repository.getDailyNote(iso).textContent
+        dayAppointments = repository.getAppointmentsForDate(iso)
+    }
+
+    suspend fun runBidirectionalDayNotesSync(
+        zipUri: String = settings.dayNotesSyncZipUri,
+        showFeedback: Boolean = false
+    ) {
+        if (zipUri.isBlank()) return
+        val dm = context.resources.displayMetrics
+        val canvasWidthPx = (dm.widthPixels * 0.92f).coerceAtLeast(900f)
+        val density = dm.density.coerceAtLeast(1f)
+        val res = DayNotesBidirectionalSync.syncNow(
+            context = context,
+            repository = repository,
+            zipUriString = zipUri,
+            defaultTemplate = settings.defaultTemplate,
+            canvasWidthPx = canvasWidthPx,
+            density = density
+        )
+        res.onSuccess { report ->
+            dayNotesArchive = report.archive
+            if (report.pulledDates.isNotEmpty()) {
+                activityRefreshTick++
+                if (selectedDate.toString() in report.pulledDates) {
+                    reloadDayData(selectedDate)
+                    syncReloadToken++
+                }
+            }
+            val ar = settings.language == AppLanguage.AR
+            when {
+                report.needsWritePermissionReLink -> {
+                    showBanner(
+                        if (ar)
+                            "تمت القراءة من DayNotes (${report.pulledDates.size} يوم)، لكن الملف مرتبط للقراءة فقط — اضغط «اختيار daynotes-sync.zip» مرة واحدة لمنح إذن الكتابة والمزامنة الثنائية."
+                        else
+                            "Read ${report.pulledDates.size} day(s) from DayNotes, but file has read-only permission — re-select daynotes-sync.zip once to enable Read & Write sync."
+                    )
+                }
+                showFeedback -> {
+                    val pulled = report.pulledDates.size
+                    val pushed = report.pushedDates.size
+                    showBanner(
+                        when {
+                            pulled > 0 || pushed > 0 ->
+                                if (ar) "✓ تمت المزامنة الفورية: ↓ $pulled يوم من DayNotes • ↑ $pushed يوم إلى DayNotes"
+                                else "✓ Synced: ↓ $pulled from DayNotes • ↑ $pushed to DayNotes"
+                            else ->
+                                if (ar) "✓ متزامن بالكامل مع DayNotes (${report.archive.days.size} يوم)."
+                                else "✓ Fully synced with DayNotes (${report.archive.days.size} day(s))."
+                        }
+                    )
+                }
+                report.pulledDates.isNotEmpty() || report.pushedDates.isNotEmpty() -> {
+                    val pulled = report.pulledDates.size
+                    val pushed = report.pushedDates.size
+                    quietHeaderHint = if (ar) "✓ مزامنة: ↓$pulled ↑$pushed" else "✓ Synced: ↓$pulled ↑$pushed"
+                }
+            }
+        }.onFailure { err ->
+            if (showFeedback) {
+                showBanner("✗ ${err.message}")
+            }
+        }
+    }
+
+    fun scheduleAutoSyncToDayNotes() {
+        val zipUri = settings.dayNotesSyncZipUri
+        if (zipUri.isBlank()) return
+        autoSyncJob?.cancel()
+        autoSyncJob = scope.launch {
+            delay(2500L)
+            isExternalScanning = true
+            runBidirectionalDayNotesSync(zipUri = zipUri, showFeedback = false)
+            isExternalScanning = false
+        }
+    }
+
+    fun refreshExternalSources(force: Boolean = false, showFeedback: Boolean = false) {
         val zipUri = settings.dayNotesSyncZipUri
         val folderUri = settings.externalNotesTreeUri
         if (zipUri.isBlank() && folderUri.isBlank()) return
         scope.launch {
             isExternalScanning = true
             if (zipUri.isNotBlank()) {
-                val shouldRead = force || dayNotesArchive == null || withContext(Dispatchers.IO) {
-                    val meta = DayNotesZipReader.queryRemoteMeta(context, Uri.parse(zipUri))
-                    meta.isBlank() || meta != dayNotesArchive?.remoteMeta
-                }
-                if (shouldRead) {
-                    val res = withContext(Dispatchers.IO) { DayNotesZipReader.readFromUri(context, zipUri) }
-                    res.onSuccess { arch -> dayNotesArchive = arch }
-                }
+                runBidirectionalDayNotesSync(zipUri = zipUri, showFeedback = showFeedback)
             }
             if (folderUri.isNotBlank()) {
                 val res = withContext(Dispatchers.IO) { ExternalNotesManager.scanLinkedFolder(context, folderUri) }
@@ -244,19 +323,11 @@ fun QalamApp(
     DisposableEffect(lifecycleOwner, settings.dayNotesSyncZipUri, settings.externalNotesTreeUri) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                refreshExternalSources(force = false)
+                refreshExternalSources(force = false, showFeedback = false)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    suspend fun reloadDayData(date: LocalDate) {
-        val iso = date.toString()
-        dayPages = repository.getPagesForDate(iso, settings.defaultTemplate)
-        currentPageIndex = currentPageIndex.coerceIn(0, (dayPages.size - 1).coerceAtLeast(0))
-        dailyNoteText = repository.getDailyNote(iso).textContent
-        dayAppointments = repository.getAppointmentsForDate(iso)
     }
 
     suspend fun reloadAllAppointments() {
@@ -389,25 +460,22 @@ fun QalamApp(
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         runCatching {
-            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        }.onFailure {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
         }
         scope.launch {
             val name = withContext(Dispatchers.IO) { DayNotesZipReader.resolveZipDisplayName(context, uri) }
-            updateSettings(settings.copy(dayNotesSyncZipUri = uri.toString(), dayNotesSyncZipName = name))
+            val uriStr = uri.toString()
+            updateSettings(settings.copy(dayNotesSyncZipUri = uriStr, dayNotesSyncZipName = name))
             isExternalScanning = true
-            val res = withContext(Dispatchers.IO) { DayNotesZipReader.readFromUri(context, uri.toString()) }
+            runBidirectionalDayNotesSync(zipUri = uriStr, showFeedback = true)
             isExternalScanning = false
-            res.onSuccess { arch ->
-                dayNotesArchive = arch
-                showBanner(
-                    if (settings.language == AppLanguage.AR)
-                        "✓ تم ربط $name للقراءة فقط (${arch.days.size} يوم مكتوب من DayNotes)."
-                    else
-                        "✓ Linked $name read-only (${arch.days.size} DayNotes day(s))."
-                )
-            }.onFailure { err ->
-                showBanner("✗ ${err.message}")
-            }
         }
     }
 
@@ -530,9 +598,10 @@ fun QalamApp(
                 dayNotesArchive = dayNotesArchive,
                 externalFolderFiles = externalFolderFiles,
                 isExternalScanning = isExternalScanning,
+                syncReloadToken = syncReloadToken,
                 onPickDayNotesZip = { dayNotesZipPickerLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
                 onPickExternalFolder = { externalFolderPickerLauncher.launch(null) },
-                onRefreshExternalSources = { refreshExternalSources(force = true) },
+                onRefreshExternalSources = { refreshExternalSources(force = true, showFeedback = true) },
                 onToggleFocusWritingMode = { isFocusWritingMode = !isFocusWritingMode },
                 onSelectDate = {
                     selectedDate = it
@@ -564,6 +633,9 @@ fun QalamApp(
                             }
                         }
                         activityRefreshTick++
+                        if (pIdx == 0) {
+                            scheduleAutoSyncToDayNotes()
+                        }
                     }
                 },
                 onUpdateDailyNoteText = { newText ->
@@ -574,6 +646,7 @@ fun QalamApp(
                         delay(550L)
                         repository.saveDailyNote(iso, newText)
                         activityRefreshTick++
+                        scheduleAutoSyncToDayNotes()
                     }
                 },
                 onToggleStylusOnly = { updateSettings(settings.copy(stylusOnly = it)) },
@@ -981,8 +1054,7 @@ fun QalamApp(
                     updateSettings(settings.copy(externalNotesTreeUri = "", externalNotesFolderName = ""))
                 },
                 onRefreshExternalSources = {
-                    refreshExternalSources(force = true)
-                    showBanner(if (lang == AppLanguage.AR) "جارٍ تحديث ملاحظات DayNotes والمجلد الخارجي..." else "Refreshing DayNotes & external folder...")
+                    refreshExternalSources(force = true, showFeedback = true)
                 }
             )
         }
@@ -1003,7 +1075,7 @@ fun QalamApp(
                 )
                 HorizontalDivider(thickness = 1.dp, color = BooxColors.SlateBorder)
 
-                // 2. Compact App Header with Instant 1-Tap "EN / عربي" Toggle (hidden during Focus Writing Mode for max canvas height!)
+                // 2. Compact App Header with 1-Tap DayNotes Sync + "EN / عربي" Toggle (hidden during Focus Writing Mode)
                 if (!isFocusWritingMode) {
                     Row(
                         modifier = Modifier
@@ -1033,6 +1105,49 @@ fun QalamApp(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                        }
+
+                        // Instant 1-Tap Bidirectional DayNotes Sync button
+                        val isLinked = settings.dayNotesSyncZipUri.isNotBlank()
+                        Row(
+                            modifier = Modifier
+                                .background(
+                                    if (isLinked) BooxColors.SubtleTint else BooxColors.PaperWhite,
+                                    RoundedCornerShape(6.dp)
+                                )
+                                .border(
+                                    1.25.dp,
+                                    if (isLinked) BooxColors.Forest else BooxColors.SlateBorder,
+                                    RoundedCornerShape(6.dp)
+                                )
+                                .clickable(enabled = !isExternalScanning) {
+                                    if (isLinked) {
+                                        refreshExternalSources(force = true, showFeedback = true)
+                                    } else {
+                                        dayNotesZipPickerLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Sync,
+                                contentDescription = if (lang == AppLanguage.AR) "مزامنة DayNotes" else "Sync DayNotes",
+                                tint = if (isLinked) BooxColors.Forest else BooxColors.Navy,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = when {
+                                    isExternalScanning -> if (lang == AppLanguage.AR) "مزامنة..." else "Syncing..."
+                                    isLinked -> if (lang == AppLanguage.AR) "مزامنة" else "Sync"
+                                    else -> if (lang == AppLanguage.AR) "ربط DayNotes" else "Link DayNotes"
+                                },
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isLinked) BooxColors.Forest else BooxColors.Navy,
+                                maxLines = 1
+                            )
                         }
 
                         BooxOutlinedButton(

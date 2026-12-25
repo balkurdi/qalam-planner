@@ -158,14 +158,23 @@ class PlannerDatabaseHelper(context: Context) :
         template: PaperTemplate,
         strokes: List<InkStroke>
     ) {
-        val now = System.currentTimeMillis()
+        savePageWithExactTimestamp(dateIso, pageIndex, template, strokes, System.currentTimeMillis())
+    }
+
+    fun savePageWithExactTimestamp(
+        dateIso: String,
+        pageIndex: Int,
+        template: PaperTemplate,
+        strokes: List<InkStroke>,
+        updatedAtMs: Long
+    ) {
         val json = StrokeSerializer.serialize(strokes)
         val cv = ContentValues().apply {
             put("date_iso", dateIso)
             put("page_index", pageIndex)
             put("template", template.name)
             put("strokes_json", json)
-            put("updated_at", now)
+            put("updated_at", updatedAtMs)
         }
         val updated = writableDatabase.update(
             "handwriting_pages",
@@ -181,6 +190,37 @@ class PlannerDatabaseHelper(context: Context) :
                 SQLiteDatabase.CONFLICT_REPLACE
             )
         }
+    }
+
+    fun getAllNonEmptyPagesByDate(defaultTemplate: PaperTemplate): Map<String, List<HandwritingPage>> {
+        val out = linkedMapOf<String, MutableList<HandwritingPage>>()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, date_iso, page_index, template, strokes_json, updated_at
+            FROM handwriting_pages
+            WHERE strokes_json IS NOT NULL AND length(strokes_json) > 2
+            ORDER BY date_iso ASC, page_index ASC
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val strokes = StrokeSerializer.deserialize(c.getString(4))
+                if (strokes.isEmpty()) continue
+                val dateIso = c.getString(1)
+                val tpl = runCatching { PaperTemplate.valueOf(c.getString(3)) }.getOrDefault(defaultTemplate)
+                out.getOrPut(dateIso) { mutableListOf() }.add(
+                    HandwritingPage(
+                        id = c.getLong(0),
+                        dateIso = dateIso,
+                        pageIndex = c.getInt(2),
+                        template = tpl,
+                        strokes = strokes,
+                        updatedAt = c.getLong(5)
+                    )
+                )
+            }
+        }
+        return out
     }
 
     fun deletePage(dateIso: String, pageIndex: Int) {
@@ -228,11 +268,29 @@ class PlannerDatabaseHelper(context: Context) :
         return DailyNote(dateIso = dateIso, textContent = "")
     }
 
+    fun getAllNonEmptyDailyNotes(): Map<String, DailyNote> {
+        val out = linkedMapOf<String, DailyNote>()
+        readableDatabase.rawQuery(
+            "SELECT date_iso, text_content, updated_at FROM daily_notes WHERE trim(text_content) != ''",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val d = c.getString(0)
+                out[d] = DailyNote(dateIso = d, textContent = c.getString(1), updatedAt = c.getLong(2))
+            }
+        }
+        return out
+    }
+
     fun saveDailyNote(dateIso: String, textContent: String) {
+        saveDailyNoteWithExactTimestamp(dateIso, textContent, System.currentTimeMillis())
+    }
+
+    fun saveDailyNoteWithExactTimestamp(dateIso: String, textContent: String, updatedAtMs: Long) {
         val cv = ContentValues().apply {
             put("date_iso", dateIso)
             put("text_content", textContent)
-            put("updated_at", System.currentTimeMillis())
+            put("updated_at", updatedAtMs)
         }
         writableDatabase.insertWithOnConflict(
             "daily_notes",

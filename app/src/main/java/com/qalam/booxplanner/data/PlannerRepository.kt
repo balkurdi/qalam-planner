@@ -99,4 +99,21 @@ class PlannerRepository(context: Context) {
         withContext(Dispatchers.IO) {
             db.getActivityRange(startIso, endIso)
         }
+
+    fun getAllNonEmptyPagesByDateSync(defaultTemplate: PaperTemplate): Map<String, List<HandwritingPage>> =
+        db.getAllNonEmptyPagesByDate(defaultTemplate)
+
+    fun getAllNonEmptyDailyNotesSync(): Map<String, DailyNote> =
+        db.getAllNonEmptyDailyNotes()
+
+    fun savePageWithExactTimestampSync(
+        dateIso: String,
+        pageIndex: Int,
+        template: PaperTemplate,
+        strokes: List<InkStroke>,
+        updatedAtMs: Long
+    ) = db.savePageWithExactTimestamp(dateIso, pageIndex, template, strokes, updatedAtMs)
+
+    fun saveDailyNoteWithExactTimestampSync(dateIso: String, text: String, updatedAtMs: Long) =
+        db.saveDailyNoteWithExactTimestamp(dateIso, text, updatedAtMs)
 }

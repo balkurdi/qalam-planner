@@ -262,17 +262,30 @@ class BooxInkView @JvmOverloads constructor(
 
     fun getPaperTemplate(): PaperTemplate = paperTemplate
 
+    private var lastSyncReloadToken: Int = 0
+
     /**
-     * Loads a handwriting page ONLY when switching to a DIFFERENT pageKey.
-     * Once a page is loaded, this View is the authoritative live owner of its strokes —
-     * Compose recompositions triggered by debounced saves MUST NEVER wipe live strokes or
-     * pause/restart Onyx hardware raw drawing mid-writing!
+     * Loads a handwriting page when switching to a DIFFERENT pageKey OR when an explicit
+     * [syncReloadToken] increment signals that bidirectional DayNotes sync pulled newer strokes.
+     * Normal Compose recompositions from debounced saves keep the same token and NEVER wipe live strokes!
      */
-    fun loadPage(pageKey: String, template: PaperTemplate, loadedStrokes: List<InkStroke>) {
-        if (currentPageKey == pageKey) {
+    fun loadPage(
+        pageKey: String,
+        template: PaperTemplate,
+        loadedStrokes: List<InkStroke>,
+        syncReloadToken: Int = lastSyncReloadToken
+    ) {
+        val isSyncPull = syncReloadToken != lastSyncReloadToken
+        if (currentPageKey == pageKey && !isSyncPull) {
             return
         }
-        flushPendingSave()
+        if (isSyncPull && isRawPenDown) {
+            return
+        }
+        if (!isSyncPull) {
+            flushPendingSave()
+        }
+        lastSyncReloadToken = syncReloadToken
         currentPageKey = pageKey
         paperTemplate = template
         strokes.clear()

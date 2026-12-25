@@ -10,15 +10,16 @@ import java.time.LocalDate
 class JordanHolidaysTest {
 
     @Test
-    fun allNineNationalHolidaysArePresentWithExactDates() {
+    fun allTenNationalHolidaysIncludingMothersDayArePresentWithExactDates() {
         val year = 2026
         val national = JordanHolidays.forYear(year, 0).filter { it.category == HolidayCategory.NATIONAL }
-        assertEquals(9, national.size)
+        assertEquals(10, national.size)
+        assertTrue(national.any { it.id == "jo_mothers_day_$year" && it.date == LocalDate.of(year, 3, 21) && it.nameAr == "عيد الأم" })
 
         val expectedDates = setOf(
             LocalDate.of(year, 1, 1),   // New Year's Day
             LocalDate.of(year, 1, 30),  // King Abdullah II's Birthday
-            LocalDate.of(year, 3, 21),  // Battle of Karameh Day
+            LocalDate.of(year, 3, 21),  // Battle of Karameh Day & Mother's Day
             LocalDate.of(year, 4, 16),  // Jordan Flag Day
             LocalDate.of(year, 5, 1),   // Labour Day
             LocalDate.of(year, 5, 25),  // Independence Day
