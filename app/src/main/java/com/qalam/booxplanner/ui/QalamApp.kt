@@ -222,10 +222,63 @@ fun QalamApp(
 
     suspend fun reloadDayData(date: LocalDate) {
         val iso = date.toString()
-        dayPages = repository.getPagesForDate(iso, settings.defaultTemplate)
-        currentPageIndex = currentPageIndex.coerceIn(0, (dayPages.size - 1).coerceAtLeast(0))
-        dailyNoteText = repository.getDailyNote(iso).textContent
-        dayAppointments = repository.getAppointmentsForDate(iso)
+        val loadedPages = repository.getPagesForDate(iso, settings.defaultTemplate)
+        val loadedNote = repository.getDailyNote(iso).textContent
+        val loadedAppts = repository.getAppointmentsForDate(iso)
+        if (date != selectedDate) return
+        dayPages = loadedPages
+        currentPageIndex = currentPageIndex.coerceIn(0, (loadedPages.size - 1).coerceAtLeast(0))
+        dailyNoteText = loadedNote
+        dayAppointments = loadedAppts
+    }
+
+    fun navigateToDate(newDate: LocalDate, openDayTab: Boolean = false) {
+        if (newDate != selectedDate) {
+            dayPages = emptyList()
+            dailyNoteText = ""
+            dayAppointments = emptyList()
+            currentPageIndex = 0
+            selectedDate = newDate
+        }
+        displayedMonth = YearMonth.from(newDate)
+        displayedYear = newDate.year
+        if (openDayTab) {
+            destination = MainDestination.DAY
+        }
+    }
+
+    fun forceReimportFromDayNotes() {
+        val zipUri = settings.dayNotesSyncZipUri
+        if (zipUri.isBlank()) return
+        scope.launch {
+            isExternalScanning = true
+            val dm = context.resources.displayMetrics
+            val canvasWidthPx = (dm.widthPixels * 0.92f).coerceAtLeast(900f)
+            val density = dm.density.coerceAtLeast(1f)
+            val res = DayNotesBidirectionalSync.forcePullAllFromDayNotes(
+                context = context,
+                repository = repository,
+                zipUriString = zipUri,
+                defaultTemplate = settings.defaultTemplate,
+                canvasWidthPx = canvasWidthPx,
+                density = density
+            )
+            isExternalScanning = false
+            res.onSuccess { arch ->
+                dayNotesArchive = arch
+                activityRefreshTick++
+                reloadDayData(selectedDate)
+                syncReloadToken++
+                showBanner(
+                    if (settings.language == AppLanguage.AR)
+                        "✓ تمت الاستعادة النظيفة من DayNotes (${arch.days.size} يوم مطابق 100%)."
+                    else
+                        "✓ Cleanly restored ${arch.days.size} day(s) from DayNotes."
+                )
+            }.onFailure { err ->
+                showBanner("✗ ${err.message}")
+            }
+        }
     }
 
     suspend fun runBidirectionalDayNotesSync(
@@ -353,6 +406,11 @@ fun QalamApp(
 
     LaunchedEffect(selectedDate) {
         currentPageIndex = 0
+        if (dayPages.any { it.dateIso != selectedDate.toString() }) {
+            dayPages = emptyList()
+            dailyNoteText = ""
+            dayAppointments = emptyList()
+        }
         reloadDayData(selectedDate)
     }
 
@@ -603,25 +661,28 @@ fun QalamApp(
                 onPickExternalFolder = { externalFolderPickerLauncher.launch(null) },
                 onRefreshExternalSources = { refreshExternalSources(force = true, showFeedback = true) },
                 onToggleFocusWritingMode = { isFocusWritingMode = !isFocusWritingMode },
-                onSelectDate = {
-                    selectedDate = it
-                    displayedMonth = YearMonth.from(it)
-                    displayedYear = it.year
-                },
+                onSelectDate = { navigateToDate(it, openDayTab = false) },
                 onSelectPageIndex = { currentPageIndex = it },
                 onAddPage = { tpl ->
                     scope.launch {
-                        val newIdx = dayPages.size
-                        repository.addPage(selectedDate.toString(), newIdx, tpl)
-                        dayPages = repository.getPagesForDate(selectedDate.toString(), settings.defaultTemplate)
-                        currentPageIndex = (dayPages.size - 1).coerceAtLeast(0)
+                        val iso = selectedDate.toString()
+                        val newIdx = dayPages.count { it.dateIso == iso }
+                        repository.addPage(iso, newIdx, tpl)
+                        if (selectedDate.toString() == iso) {
+                            dayPages = repository.getPagesForDate(iso, settings.defaultTemplate)
+                            currentPageIndex = (dayPages.size - 1).coerceAtLeast(0)
+                        }
                     }
                 },
                 onDeletePage = { idx ->
                     scope.launch {
-                        repository.deletePage(selectedDate.toString(), idx)
-                        dayPages = repository.getPagesForDate(selectedDate.toString(), settings.defaultTemplate)
-                        currentPageIndex = (idx - 1).coerceIn(0, (dayPages.size - 1).coerceAtLeast(0))
+                        val iso = selectedDate.toString()
+                        repository.deletePage(iso, idx)
+                        if (selectedDate.toString() == iso) {
+                            dayPages = repository.getPagesForDate(iso, settings.defaultTemplate)
+                            currentPageIndex = (idx - 1).coerceIn(0, (dayPages.size - 1).coerceAtLeast(0))
+                            syncReloadToken++
+                        }
                     }
                 },
                 onSavePageStrokes = { dIso, pIdx, tpl, strokes ->
@@ -629,7 +690,7 @@ fun QalamApp(
                         repository.savePage(dIso, pIdx, tpl, strokes)
                         if (dIso == selectedDate.toString()) {
                             dayPages = dayPages.map { p ->
-                                if (p.pageIndex == pIdx) p.copy(template = tpl, strokes = strokes) else p
+                                if (p.dateIso == dIso && p.pageIndex == pIdx) p.copy(template = tpl, strokes = strokes) else p
                             }
                         }
                         activityRefreshTick++
@@ -726,17 +787,8 @@ fun QalamApp(
                 selectedDate = selectedDate,
                 settings = settings,
                 activityMap = activityMap,
-                onChangeReferenceDate = {
-                    selectedDate = it
-                    displayedMonth = YearMonth.from(it)
-                    displayedYear = it.year
-                },
-                onJumpToDay = { date ->
-                    selectedDate = date
-                    displayedMonth = YearMonth.from(date)
-                    displayedYear = date.year
-                    destination = MainDestination.DAY
-                }
+                onChangeReferenceDate = { navigateToDate(it, openDayTab = false) },
+                onJumpToDay = { date -> navigateToDate(date, openDayTab = true) }
             )
 
             MainDestination.MONTH -> MonthScreen(
@@ -745,12 +797,7 @@ fun QalamApp(
                 settings = settings,
                 activityMap = activityMap,
                 onChangeMonth = { displayedMonth = it },
-                onJumpToDay = { date ->
-                    selectedDate = date
-                    displayedMonth = YearMonth.from(date)
-                    displayedYear = date.year
-                    destination = MainDestination.DAY
-                }
+                onJumpToDay = { date -> navigateToDate(date, openDayTab = true) }
             )
 
             MainDestination.YEAR -> YearScreen(
@@ -761,12 +808,7 @@ fun QalamApp(
                     displayedMonth = ym
                     destination = MainDestination.MONTH
                 },
-                onJumpToDay = { date ->
-                    selectedDate = date
-                    displayedMonth = YearMonth.from(date)
-                    displayedYear = date.year
-                    destination = MainDestination.DAY
-                },
+                onJumpToDay = { date -> navigateToDate(date, openDayTab = true) },
                 onOpenHolidaysTab = { destination = MainDestination.HOLIDAYS }
             )
 
@@ -774,12 +816,7 @@ fun QalamApp(
                 displayedYear = displayedYear,
                 settings = settings,
                 onChangeYear = { displayedYear = it },
-                onJumpToDay = { date ->
-                    selectedDate = date
-                    displayedMonth = YearMonth.from(date)
-                    displayedYear = date.year
-                    destination = MainDestination.DAY
-                }
+                onJumpToDay = { date -> navigateToDate(date, openDayTab = true) }
             )
 
             MainDestination.AGENDA -> AgendaScreen(
@@ -820,12 +857,7 @@ fun QalamApp(
                         calendarPermLauncher.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
                     }
                 },
-                onOpenDateInDayView = { date ->
-                    selectedDate = date
-                    displayedMonth = YearMonth.from(date)
-                    displayedYear = date.year
-                    destination = MainDestination.DAY
-                }
+                onOpenDateInDayView = { date -> navigateToDate(date, openDayTab = true) }
             )
 
             MainDestination.MEETINGS -> MeetingsScreen(
@@ -1055,7 +1087,8 @@ fun QalamApp(
                 },
                 onRefreshExternalSources = {
                     refreshExternalSources(force = true, showFeedback = true)
-                }
+                },
+                onForceReimportDayNotes = ::forceReimportFromDayNotes
             )
         }
     }

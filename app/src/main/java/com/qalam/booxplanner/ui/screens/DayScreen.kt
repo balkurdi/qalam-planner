@@ -189,8 +189,9 @@ fun DayScreen(
 
     var inkViewRef by remember { mutableStateOf<BooxInkView?>(null) }
 
-    val safeIndex = currentPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
-    val currentPage = pages.getOrNull(safeIndex)
+    val matchedPages = remember(pages, dateIso) { pages.filter { it.dateIso == dateIso } }
+    val safeIndex = currentPageIndex.coerceIn(0, (matchedPages.size - 1).coerceAtLeast(0))
+    val currentPage = matchedPages.getOrNull(safeIndex)
     var activeTemplate by remember(dateIso, safeIndex, currentPage?.template) {
         mutableStateOf(currentPage?.template ?: settings.defaultTemplate)
     }
@@ -461,7 +462,7 @@ fun DayScreen(
             fun ColumnScope.RenderCanvasWorkspace(showSideToggle: Boolean) {
                 IconHandwritingWorkspace(
                     dateIso = dateIso,
-                    pages = pages,
+                    pages = matchedPages,
                     safeIndex = safeIndex,
                     currentPage = currentPage,
                     syncReloadToken = syncReloadToken,
@@ -535,7 +536,7 @@ fun DayScreen(
                         }
                     },
                     onNextPage = {
-                        if (safeIndex < pages.lastIndex) {
+                        if (safeIndex < matchedPages.lastIndex) {
                             inkViewRef?.flushPendingSave()
                             onSelectPageIndex(safeIndex + 1)
                         }
@@ -545,7 +546,7 @@ fun DayScreen(
                         onAddPage(activeTemplate)
                     },
                     onDeleteCurrentPage = {
-                        if (pages.size > 1) onDeletePage(safeIndex)
+                        if (matchedPages.size > 1) onDeletePage(safeIndex)
                     },
                     onRunOcr = {
                         val view = inkViewRef
@@ -883,7 +884,6 @@ private fun ColumnScope.IconHandwritingWorkspace(
     onRunOcr: () -> Unit,
     onBindView: (BooxInkView) -> Unit
 ) {
-    val pageKey = "$dateIso|$safeIndex"
     val isRtl = lang == AppLanguage.AR
 
     // Single-Row Crisp E-Ink Icon Toolbar (Pen / Qalam / Highlighter / Eraser popups + All Icon Commands!)
@@ -1178,11 +1178,13 @@ private fun ColumnScope.IconHandwritingWorkspace(
                 view.setStylusOnly(stylusOnly)
                 view.setRtlLayout(isRtl)
                 view.setOverlayPaused(isOverlayPaused)
-                if (currentPage != null) {
-                    view.loadPage(pageKey, currentPage.template, currentPage.strokes, syncReloadToken)
-                }
-                if (view.getPaperTemplate() != activeTemplate) {
-                    view.setPaperTemplate(activeTemplate, triggerSave = false)
+                val verifiedPage = currentPage?.takeIf { it.dateIso == dateIso }
+                if (verifiedPage != null) {
+                    val verifiedPageKey = "${verifiedPage.dateIso}|${verifiedPage.pageIndex}"
+                    view.loadPage(verifiedPageKey, verifiedPage.template, verifiedPage.strokes, syncReloadToken)
+                    if (view.getPaperTemplate() != activeTemplate) {
+                        view.setPaperTemplate(activeTemplate, triggerSave = false)
+                    }
                 }
             }
         )

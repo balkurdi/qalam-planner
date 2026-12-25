@@ -73,7 +73,8 @@ fun SettingsScreen(
     onUnlinkDayNotesZip: () -> Unit = {},
     onPickExternalFolder: () -> Unit = {},
     onUnlinkExternalFolder: () -> Unit = {},
-    onRefreshExternalSources: () -> Unit = {}
+    onRefreshExternalSources: () -> Unit = {},
+    onForceReimportDayNotes: () -> Unit = {}
 ) {
     val lang = settings.language
     var apiKeyDraft by remember(settings.geminiApiKey) { mutableStateOf(settings.geminiApiKey) }
@@ -421,8 +422,14 @@ fun SettingsScreen(
                 )
                 if (hasDnZip) {
                     BooxOutlinedButton(
-                        text = if (lang == AppLanguage.AR) "تحديث الآن" else "Refresh Now",
+                        text = if (lang == AppLanguage.AR) "مزامنة الآن" else "Sync Now",
                         onClick = onRefreshExternalSources
+                    )
+                    BooxOutlinedButton(
+                        text = if (lang == AppLanguage.AR) "استعادة نظيفة من DayNotes" else "Clean Restore from DayNotes",
+                        borderColor = BooxColors.Forest,
+                        textColor = BooxColors.Forest,
+                        onClick = onForceReimportDayNotes
                     )
                     BooxOutlinedButton(
                         text = if (lang == AppLanguage.AR) "إلغاء الربط" else "Unlink",

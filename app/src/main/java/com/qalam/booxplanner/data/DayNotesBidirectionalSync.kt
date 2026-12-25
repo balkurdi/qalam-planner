@@ -455,6 +455,42 @@ object DayNotesBidirectionalSync {
         }
     }
 
+    /**
+     * Cleanly re-imports ALL pages from `daynotes-sync.zip` into Qalam Planner SQLite (read-only on ZIP),
+     * resetting each day's primary page to match DayNotes exactly with its original timestamp.
+     */
+    suspend fun forcePullAllFromDayNotes(
+        context: Context,
+        repository: PlannerRepository,
+        zipUriString: String,
+        defaultTemplate: PaperTemplate,
+        canvasWidthPx: Float,
+        density: Float
+    ): Result<DayNotesZipReader.DnArchive> = syncMutex.withLock {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                require(zipUriString.isNotBlank()) { "DayNotes sync file is not linked." }
+                val archive = DayNotesZipReader.readFromUri(context, zipUriString).getOrThrow()
+                for ((dIso, remotePage) in archive.days) {
+                    val qalamStrokes = dayNotesStrokesToQalam(remotePage.strokes, canvasWidthPx, density)
+                    repository.savePageWithExactTimestampSync(
+                        dateIso = dIso,
+                        pageIndex = 0,
+                        template = defaultTemplate,
+                        strokes = qalamStrokes,
+                        updatedAtMs = remotePage.updatedAtMs
+                    )
+                    repository.saveDailyNoteWithExactTimestampSync(
+                        dateIso = dIso,
+                        text = remotePage.text,
+                        updatedAtMs = remotePage.updatedAtMs
+                    )
+                }
+                archive
+            }
+        }
+    }
+
     private fun saveLocalSafetyBackup(context: Context, rawZipBytes: ByteArray) {
         if (rawZipBytes.isEmpty()) return
         runCatching {
