@@ -118,9 +118,12 @@ fun YearScreen(
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next year")
                     }
                 }
+                val groupedHolidaysCount = remember(displayedYear, settings.hijriOffsetDays) {
+                    JordanHolidays.groupedForYear(displayedYear, settings.hijriOffsetDays).size
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     BooxOutlinedButton(
-                        text = if (lang == AppLanguage.AR) "المناسبات (${allYearHolidays.size})" else "Holidays (${allYearHolidays.size})",
+                        text = if (lang == AppLanguage.AR) "المناسبات ($groupedHolidaysCount)" else "Holidays ($groupedHolidaysCount)",
                         borderColor = BooxColors.Crimson,
                         textColor = BooxColors.Crimson,
                         onClick = onOpenHolidaysTab

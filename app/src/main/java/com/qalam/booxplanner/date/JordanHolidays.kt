@@ -141,7 +141,6 @@ object JordanHolidays {
             IslamicSpec("eid_fitr_1", 10, 1, "Eid al-Fitr (Day 1)", "عيد الفطر السعيد (اليوم الأول)", true),
             IslamicSpec("eid_fitr_2", 10, 2, "Eid al-Fitr (Day 2)", "عيد الفطر السعيد (اليوم الثاني)", true),
             IslamicSpec("eid_fitr_3", 10, 3, "Eid al-Fitr (Day 3)", "عيد الفطر السعيد (اليوم الثالث)", true),
-            IslamicSpec("eid_fitr_4", 10, 4, "Eid al-Fitr (Day 4)", "عيد الفطر السعيد (اليوم الرابع)", true),
             IslamicSpec("arafah", 12, 9, "Day of Arafah", "وقفة عرفة", true),
             IslamicSpec("eid_adha_1", 12, 10, "Eid al-Adha (Day 1)", "عيد الأضحى المبارك (اليوم الأول)", true),
             IslamicSpec("eid_adha_2", 12, 11, "Eid al-Adha (Day 2)", "عيد الأضحى المبارك (اليوم الثاني)", true),
@@ -171,6 +170,91 @@ object JordanHolidays {
         }
 
         return result.sortedWith(compareBy<JordanHoliday> { it.date }.thenBy { it.category.ordinal })
+    }
+
+    data class GroupedHoliday(
+        val id: String,
+        val nameEn: String,
+        val nameAr: String,
+        val category: HolidayCategory,
+        val startDate: LocalDate,
+        val endDate: LocalDate,
+        val durationDays: Int,
+        val isOfficialHoliday: Boolean
+    ) {
+        fun localizedName(lang: com.qalam.booxplanner.model.AppLanguage): String =
+            if (lang == com.qalam.booxplanner.model.AppLanguage.AR) nameAr else nameEn
+    }
+
+    /**
+     * Returns the year's holidays with multi-day Eids combined into single entries:
+     * - Eid al-Fitr (3 days): startDate (1 Shawwal) .. endDate (3 Shawwal)
+     * - Eid al-Adha (4 days): startDate (10 Dhu al-Hijjah) .. endDate (13 Dhu al-Hijjah)
+     */
+    fun groupedForYear(year: Int, hijriOffsetDays: Int = 0): List<GroupedHoliday> {
+        val raw = forYear(year, hijriOffsetDays)
+        val out = mutableListOf<GroupedHoliday>()
+        val fitrByHijriYear = linkedMapOf<String, MutableList<JordanHoliday>>()
+        val adhaByHijriYear = linkedMapOf<String, MutableList<JordanHoliday>>()
+
+        for (h in raw) {
+            when {
+                h.id.startsWith("rel_eid_fitr_") -> {
+                    val hYearKey = h.id.substringAfterLast('_')
+                    fitrByHijriYear.getOrPut(hYearKey) { mutableListOf() }.add(h)
+                }
+                h.id.startsWith("rel_eid_adha_") -> {
+                    val hYearKey = h.id.substringAfterLast('_')
+                    adhaByHijriYear.getOrPut(hYearKey) { mutableListOf() }.add(h)
+                }
+                else -> {
+                    out += GroupedHoliday(
+                        id = h.id,
+                        nameEn = h.nameEn,
+                        nameAr = h.nameAr,
+                        category = h.category,
+                        startDate = h.date,
+                        endDate = h.date,
+                        durationDays = 1,
+                        isOfficialHoliday = h.isOfficialHoliday
+                    )
+                }
+            }
+        }
+
+        for ((hYearKey, days) in fitrByHijriYear) {
+            val sorted = days.sortedBy { it.date }
+            val start = sorted.first().date
+            val end = start.plusDays(2) // 3 days total
+            out += GroupedHoliday(
+                id = "rel_eid_fitr_group_$hYearKey",
+                nameEn = "Eid al-Fitr (3 Days)",
+                nameAr = "عيد الفطر السعيد (3 أيام)",
+                category = HolidayCategory.RELIGIOUS,
+                startDate = start,
+                endDate = end,
+                durationDays = 3,
+                isOfficialHoliday = true
+            )
+        }
+
+        for ((hYearKey, days) in adhaByHijriYear) {
+            val sorted = days.sortedBy { it.date }
+            val start = sorted.first().date
+            val end = start.plusDays(3) // 4 days total
+            out += GroupedHoliday(
+                id = "rel_eid_adha_group_$hYearKey",
+                nameEn = "Eid al-Adha (4 Days)",
+                nameAr = "عيد الأضحى المبارك (4 أيام)",
+                category = HolidayCategory.RELIGIOUS,
+                startDate = start,
+                endDate = end,
+                durationDays = 4,
+                isOfficialHoliday = true
+            )
+        }
+
+        return out.sortedWith(compareBy<GroupedHoliday> { it.startDate }.thenBy { it.category.ordinal })
     }
 
     fun forDate(date: LocalDate, hijriOffsetDays: Int = 0): List<JordanHoliday> {

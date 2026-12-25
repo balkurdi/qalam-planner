@@ -63,7 +63,7 @@ class JordanHolidaysTest {
         val ashura = base.firstOrNull { it.id.contains("ashura") }
         val islamicNewYear = base.firstOrNull { it.id.contains("islamic_new_year") }
 
-        assertEquals(4, eidFitrDays.size)
+        assertEquals(3, eidFitrDays.size)
         assertEquals(4, eidAdhaDays.size)
         assertNotNull(arafah)
         assertNotNull(ramadan)
@@ -83,5 +83,22 @@ class JordanHolidaysTest {
 
         // Verify all returned holidays have both English and Arabic names
         assertTrue(base.all { it.nameEn.isNotBlank() && it.nameAr.isNotBlank() })
+    }
+
+    @Test
+    fun groupedForYearCombinesEidFitr3DaysAndEidAdha4Days() {
+        val grouped = JordanHolidays.groupedForYear(2026, 0)
+        val fitrGroups = grouped.filter { it.id.startsWith("rel_eid_fitr_group_") }
+        val adhaGroups = grouped.filter { it.id.startsWith("rel_eid_adha_group_") }
+
+        assertEquals(1, fitrGroups.size)
+        assertEquals(3, fitrGroups[0].durationDays)
+        assertEquals(fitrGroups[0].startDate.plusDays(2), fitrGroups[0].endDate)
+        assertTrue(fitrGroups[0].nameAr.contains("3 أيام"))
+
+        assertEquals(1, adhaGroups.size)
+        assertEquals(4, adhaGroups[0].durationDays)
+        assertEquals(adhaGroups[0].startDate.plusDays(3), adhaGroups[0].endDate)
+        assertTrue(adhaGroups[0].nameAr.contains("4 أيام"))
     }
 }

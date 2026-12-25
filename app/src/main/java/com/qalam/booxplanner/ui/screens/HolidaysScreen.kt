@@ -59,7 +59,7 @@ fun HolidaysScreen(
     var holidayFilter by remember { mutableStateOf<HolidayCategory?>(null) }
 
     val allYearHolidays = remember(displayedYear, settings.hijriOffsetDays) {
-        JordanHolidays.forYear(displayedYear, settings.hijriOffsetDays)
+        JordanHolidays.groupedForYear(displayedYear, settings.hijriOffsetDays)
     }
     val nationalCount = remember(allYearHolidays) { allYearHolidays.count { it.category == HolidayCategory.NATIONAL } }
     val religiousCount = remember(allYearHolidays) { allYearHolidays.count { it.category == HolidayCategory.RELIGIOUS } }
@@ -69,9 +69,9 @@ fun HolidaysScreen(
     }
 
     val nextUpcoming = remember(today, settings.hijriOffsetDays) {
-        val candidates = JordanHolidays.forYear(today.year, settings.hijriOffsetDays) +
-            JordanHolidays.forYear(today.year + 1, settings.hijriOffsetDays)
-        candidates.firstOrNull { !it.date.isBefore(today) }
+        val candidates = JordanHolidays.groupedForYear(today.year, settings.hijriOffsetDays) +
+            JordanHolidays.groupedForYear(today.year + 1, settings.hijriOffsetDays)
+        candidates.firstOrNull { !it.endDate.isBefore(today) }
     }
 
     val startHijriYear = remember(displayedYear, settings.hijriOffsetDays) {
@@ -166,12 +166,13 @@ fun HolidaysScreen(
 
         // 2. Next Upcoming Holiday Countdown Card
         nextUpcoming?.let { next ->
-            val daysUntil = ChronoUnit.DAYS.between(today, next.date).toInt()
+            val isOngoing = !today.isBefore(next.startDate) && !today.isAfter(next.endDate)
+            val daysUntil = ChronoUnit.DAYS.between(today, next.startDate).toInt()
             val isNational = next.category == HolidayCategory.NATIONAL
             val accent = if (isNational) BooxColors.NationalHolidayFg else BooxColors.ReligiousHolidayFg
             val bg = if (isNational) BooxColors.NationalHolidayBg else BooxColors.ReligiousHolidayBg
             val countdownLabel = when {
-                daysUntil == 0 -> if (lang == AppLanguage.AR) "اليوم!" else "Today!"
+                isOngoing -> if (lang == AppLanguage.AR) "اليوم!" else "Today!"
                 daysUntil == 1 -> if (lang == AppLanguage.AR) "غداً" else "Tomorrow"
                 else -> if (lang == AppLanguage.AR) "بعد $daysUntil يوماً" else "In $daysUntil days"
             }
@@ -181,7 +182,7 @@ fun HolidaysScreen(
                     .fillMaxWidth()
                     .background(bg, RoundedCornerShape(6.dp))
                     .border(1.5.dp, accent, RoundedCornerShape(6.dp))
-                    .clickable { onJumpToDay(next.date) }
+                    .clickable { onJumpToDay(next.startDate) }
                     .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -200,7 +201,7 @@ fun HolidaysScreen(
                         color = BooxColors.InkBlack
                     )
                     Text(
-                        text = "${HijriCalendar.formatGregorianFull(next.date, lang)}  •  ${HijriCalendar.formatHijriFull(next.date, settings.hijriOffsetDays, lang)}",
+                        text = formatGroupedHolidayDates(next, settings.hijriOffsetDays, lang),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = BooxColors.Navy
@@ -221,18 +222,18 @@ fun HolidaysScreen(
             }
         }
 
-        // 3. Scrollable List of Holidays for Selected Year
+        // 3. Scrollable List of Grouped Holidays for Selected Year
         LazyColumn(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(6.dp),
             contentPadding = PaddingValues(bottom = 12.dp)
         ) {
-            items(filteredHolidays, key = { "${it.id}_${it.date}" }) { h ->
+            items(filteredHolidays, key = { "${it.id}_${it.startDate}" }) { h ->
                 val isNational = h.category == HolidayCategory.NATIONAL
                 val fg = if (isNational) BooxColors.NationalHolidayFg else BooxColors.ReligiousHolidayFg
                 val bg = if (isNational) BooxColors.NationalHolidayBg else BooxColors.ReligiousHolidayBg
-                val isPast = h.date.isBefore(today)
-                val isToday = h.date == today
+                val isPast = h.endDate.isBefore(today)
+                val isToday = !today.isBefore(h.startDate) && !today.isAfter(h.endDate)
 
                 Row(
                     modifier = Modifier
@@ -246,7 +247,7 @@ fun HolidaysScreen(
                             if (isToday) fg else BooxColors.BorderStrong,
                             RoundedCornerShape(6.dp)
                         )
-                        .clickable { onJumpToDay(h.date) }
+                        .clickable { onJumpToDay(h.startDate) }
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -277,7 +278,7 @@ fun HolidaysScreen(
                             )
                         }
                         Text(
-                            text = "${HijriCalendar.formatGregorianFull(h.date, lang)}  •  ${HijriCalendar.formatHijriFull(h.date, settings.hijriOffsetDays, lang)}",
+                            text = formatGroupedHolidayDates(h, settings.hijriOffsetDays, lang),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = if (isPast) BooxColors.SlateDark else BooxColors.Navy
@@ -301,5 +302,24 @@ fun HolidaysScreen(
                 }
             }
         }
+    }
+}
+
+private fun formatGroupedHolidayDates(
+    h: JordanHolidays.GroupedHoliday,
+    hijriOffsetDays: Int,
+    lang: AppLanguage
+): String {
+    if (h.durationDays <= 1 || h.startDate == h.endDate) {
+        return "${HijriCalendar.formatGregorianFull(h.startDate, lang)}  •  ${HijriCalendar.formatHijriFull(h.startDate, hijriOffsetDays, lang)}"
+    }
+    val gStart = HijriCalendar.formatGregorianFull(h.startDate, lang)
+    val gEnd = HijriCalendar.formatGregorianFull(h.endDate, lang)
+    val hStart = HijriCalendar.formatHijriFull(h.startDate, hijriOffsetDays, lang)
+    val hEnd = HijriCalendar.formatHijriFull(h.endDate, hijriOffsetDays, lang)
+    return if (lang == AppLanguage.AR) {
+        "من $gStart إلى $gEnd\nمن $hStart إلى $hEnd"
+    } else {
+        "From $gStart to $gEnd\nFrom $hStart to $hEnd"
     }
 }
