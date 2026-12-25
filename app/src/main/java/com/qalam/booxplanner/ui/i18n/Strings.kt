@@ -21,6 +21,8 @@ object QalamStrings {
         MainDestination.YEAR -> if (lang == AppLanguage.AR) "السنة" else "Year"
         MainDestination.HOLIDAYS -> if (lang == AppLanguage.AR) "المناسبات" else "Holidays"
         MainDestination.AGENDA -> if (lang == AppLanguage.AR) "المواعيد" else "Agenda"
+        MainDestination.PEOPLE -> if (lang == AppLanguage.AR) "الأشخاص" else "People"
+        MainDestination.SEARCH -> if (lang == AppLanguage.AR) "بحث" else "Search"
         MainDestination.MEETINGS -> if (lang == AppLanguage.AR) "الاجتماعات" else "Meetings"
         MainDestination.SETTINGS -> if (lang == AppLanguage.AR) "الإعدادات" else "Settings"
     }

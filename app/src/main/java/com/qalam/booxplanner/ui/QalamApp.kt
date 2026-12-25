@@ -36,6 +36,8 @@ import androidx.compose.material.icons.filled.CalendarViewWeek
 import androidx.compose.material.icons.filled.Celebration
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.HorizontalDivider
@@ -81,12 +83,17 @@ import com.qalam.booxplanner.date.HijriCalendar
 import com.qalam.booxplanner.model.AppLanguage
 import com.qalam.booxplanner.model.AppSettings
 import com.qalam.booxplanner.model.Appointment
+import com.qalam.booxplanner.model.DailyNote
 import com.qalam.booxplanner.model.DayActivitySummary
 import com.qalam.booxplanner.model.DeviceCalendarInfo
+import com.qalam.booxplanner.model.ExternalCalendarEvent
 import com.qalam.booxplanner.model.ExtractedItem
 import com.qalam.booxplanner.model.HandwritingPage
 import com.qalam.booxplanner.model.MainDestination
 import com.qalam.booxplanner.model.MeetingRecord
+import com.qalam.booxplanner.model.NoteLink
+import com.qalam.booxplanner.model.PersonProfile
+import com.qalam.booxplanner.model.TaskCheckbox
 import com.qalam.booxplanner.reminder.ReminderScheduler
 import com.qalam.booxplanner.ui.components.BooxOutlinedButton
 import com.qalam.booxplanner.ui.components.ExtractedItemsReviewDialog
@@ -97,6 +104,8 @@ import com.qalam.booxplanner.ui.screens.DayScreen
 import com.qalam.booxplanner.ui.screens.HolidaysScreen
 import com.qalam.booxplanner.ui.screens.MeetingsScreen
 import com.qalam.booxplanner.ui.screens.MonthScreen
+import com.qalam.booxplanner.ui.screens.PeopleScreen
+import com.qalam.booxplanner.ui.screens.SearchScreen
 import com.qalam.booxplanner.ui.screens.SettingsScreen
 import com.qalam.booxplanner.ui.screens.WeekScreen
 import com.qalam.booxplanner.ui.screens.YearScreen
@@ -144,10 +153,19 @@ fun QalamApp(
 
     // Global data
     var allAppointments by remember { mutableStateOf<List<Appointment>>(emptyList()) }
+    var allDailyNotes by remember { mutableStateOf<List<DailyNote>>(emptyList()) }
     var meetings by remember { mutableStateOf<List<MeetingRecord>>(emptyList()) }
     var selectedMeetingId by remember { mutableStateOf<Long?>(null) }
     var activityMap by remember { mutableStateOf<Map<String, DayActivitySummary>>(emptyMap()) }
     var activityRefreshTick by remember { mutableIntStateOf(0) }
+
+    // v1.7.0 state: Outlook/device events, linked notes, task boxes, people, dual day preview
+    var externalDayEvents by remember { mutableStateOf<List<ExternalCalendarEvent>>(emptyList()) }
+    var dayLinks by remember { mutableStateOf<List<NoteLink>>(emptyList()) }
+    var dayTaskBoxes by remember { mutableStateOf<List<TaskCheckbox>>(emptyList()) }
+    var unfinishedBoxes by remember { mutableStateOf<List<TaskCheckbox>>(emptyList()) }
+    var people by remember { mutableStateOf<List<PersonProfile>>(emptyList()) }
+    var previousDayNoteText by remember { mutableStateOf("") }
 
     // Audio recorder state
     var recorderState by remember { mutableStateOf(RecorderState.IDLE) }
@@ -222,14 +240,29 @@ fun QalamApp(
 
     suspend fun reloadDayData(date: LocalDate) {
         val iso = date.toString()
+        val prevIso = date.minusDays(1).toString()
         val loadedPages = repository.getPagesForDate(iso, settings.defaultTemplate)
         val loadedNote = repository.getDailyNote(iso).textContent
+        val loadedPrevNote = repository.getDailyNote(prevIso).textContent
         val loadedAppts = repository.getAppointmentsForDate(iso)
+        val loadedLinks = repository.getLinksForDate(iso)
+        val loadedBoxes = repository.getTaskBoxesForDate(iso)
+        val loadedOpenBoxes = repository.getAllOpenTaskBoxesBefore(iso)
+        val loadedExtEvents = if (settings.showDeviceCalendarEvents && DeviceCalendarSync.hasCalendarPermissions(context)) {
+            withContext(Dispatchers.IO) { DeviceCalendarSync.readEventsForRange(context, date, date) }
+        } else {
+            emptyList()
+        }
         if (date != selectedDate) return
         dayPages = loadedPages
         currentPageIndex = currentPageIndex.coerceIn(0, (loadedPages.size - 1).coerceAtLeast(0))
         dailyNoteText = loadedNote
+        previousDayNoteText = loadedPrevNote
         dayAppointments = loadedAppts
+        dayLinks = loadedLinks
+        dayTaskBoxes = loadedBoxes
+        unfinishedBoxes = loadedOpenBoxes
+        externalDayEvents = loadedExtEvents
     }
 
     fun navigateToDate(newDate: LocalDate, openDayTab: Boolean = false) {
@@ -396,6 +429,8 @@ fun QalamApp(
     LaunchedEffect(Unit) {
         reloadDayData(selectedDate)
         reloadAllAppointments()
+        allDailyNotes = withContext(Dispatchers.IO) { repository.getAllNonEmptyDailyNotesSync().values.toList() }
+        people = repository.getAllPeople()
         meetings = repository.getAllMeetings()
         selectedMeetingId = meetings.firstOrNull()?.id
         if (hasCalendarPerm) {
@@ -657,10 +692,135 @@ fun QalamApp(
                 externalFolderFiles = externalFolderFiles,
                 isExternalScanning = isExternalScanning,
                 syncReloadToken = syncReloadToken,
+                externalDayEvents = externalDayEvents,
+                dayLinks = dayLinks,
+                dayTaskBoxes = dayTaskBoxes,
+                unfinishedAppointments = allAppointments.filter { it.isTask && !it.isCompleted && it.dateIso < selectedDate.toString() },
+                unfinishedBoxes = unfinishedBoxes,
+                previousDayNoteText = previousDayNoteText,
+                previousDayDateIso = selectedDate.minusDays(1).toString(),
                 onPickDayNotesZip = { dayNotesZipPickerLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
                 onPickExternalFolder = { externalFolderPickerLauncher.launch(null) },
                 onRefreshExternalSources = { refreshExternalSources(force = true, showFeedback = true) },
                 onToggleFocusWritingMode = { isFocusWritingMode = !isFocusWritingMode },
+                onGenerateMorningPlan = {
+                    if (settings.geminiApiKey.isBlank()) {
+                        showBanner(QalamStrings.needApiKeyMsg(lang))
+                    } else {
+                        scope.launch {
+                            aiBusyMessage = if (lang == AppLanguage.AR) "جارٍ إعداد خطة الصباح اليومية..." else "Generating Morning Plan..."
+                            val iso = selectedDate.toString()
+                            val evSummary = buildString {
+                                dayAppointments.forEach { append("${it.startTime ?: ""} ${it.title}; ") }
+                                externalDayEvents.forEach { append("[${if (it.isOutlook) "Outlook" else "Cal"}] ${it.startTime ?: ""} ${it.title}; ") }
+                            }.ifBlank { "None" }
+                            val tasksSummary = allAppointments.filter { it.isTask && !it.isCompleted }
+                                .take(10).joinToString("; ") { "${it.title} (${it.dateIso})" }.ifBlank { "None" }
+                            val peopleSummary = people.filter { it.followUps.isNotEmpty() }
+                                .take(8).joinToString("; ") { "${it.name}: ${it.followUps.joinToString(", ")}" }.ifBlank { "None" }
+                            val res = geminiClient.generateMorningPlan(
+                                apiKey = settings.geminiApiKey,
+                                model = settings.geminiModel,
+                                dateIso = iso,
+                                eventsSummary = evSummary,
+                                openTasksSummary = tasksSummary,
+                                peopleFollowUpsSummary = peopleSummary,
+                                uiLanguage = lang
+                            )
+                            aiBusyMessage = null
+                            res.onSuccess { text ->
+                                updateSettings(settings.copy(morningPlanDateIso = iso, morningPlanText = text))
+                                showBanner(if (lang == AppLanguage.AR) "✓ تم تجهيز خطة الصباح." else "✓ Morning Plan ready.")
+                            }.onFailure { err ->
+                                showBanner("Morning Plan Error: ${err.message}")
+                            }
+                        }
+                    }
+                },
+                onAddNoteLink = { targetIso, note ->
+                    scope.launch {
+                        repository.addNoteLink(selectedDate.toString(), targetIso, note)
+                        dayLinks = repository.getLinksForDate(selectedDate.toString())
+                    }
+                },
+                onDeleteNoteLink = { id ->
+                    scope.launch {
+                        repository.deleteNoteLink(id)
+                        dayLinks = repository.getLinksForDate(selectedDate.toString())
+                    }
+                },
+                onAddTaskBox = { x, y ->
+                    scope.launch {
+                        val box = TaskCheckbox(dateIso = selectedDate.toString(), x = x, y = y)
+                        repository.upsertTaskBox(box)
+                        dayTaskBoxes = repository.getTaskBoxesForDate(selectedDate.toString())
+                    }
+                },
+                onToggleTaskBox = { id ->
+                    scope.launch {
+                        val existing = dayTaskBoxes.firstOrNull { it.id == id } ?: return@launch
+                        repository.upsertTaskBox(existing.copy(checked = !existing.checked, moved = false))
+                        dayTaskBoxes = repository.getTaskBoxesForDate(selectedDate.toString())
+                    }
+                },
+                onCarryTaskBoxTomorrow = { id ->
+                    scope.launch {
+                        val existing = dayTaskBoxes.firstOrNull { it.id == id } ?: return@launch
+                        val tomorrow = selectedDate.plusDays(1).toString()
+                        repository.upsertTaskBox(existing.copy(moved = true, checked = false))
+                        repository.upsertTaskBox(existing.copy(id = java.util.UUID.randomUUID().toString(), dateIso = tomorrow, moved = false, checked = false))
+                        dayTaskBoxes = repository.getTaskBoxesForDate(selectedDate.toString())
+                        showBanner(if (lang == AppLanguage.AR) "✓ تم ترحيل مربع المهمة إلى الغد ($tomorrow)." else "✓ Carried task box to tomorrow ($tomorrow).")
+                    }
+                },
+                onMoveAppointmentToDate = { appt, target ->
+                    saveAndScheduleAppointment(appt.copy(dateIso = target.toString()))
+                    showBanner(if (lang == AppLanguage.AR) "✓ تم ترحيل المهمة إلى $target." else "✓ Moved task to $target.")
+                },
+                onMoveBoxToDate = { box, target ->
+                    scope.launch {
+                        repository.upsertTaskBox(box.copy(moved = true, checked = false))
+                        repository.upsertTaskBox(box.copy(id = java.util.UUID.randomUUID().toString(), dateIso = target.toString(), moved = false, checked = false))
+                        dayTaskBoxes = repository.getTaskBoxesForDate(selectedDate.toString())
+                        unfinishedBoxes = repository.getAllOpenTaskBoxesBefore(selectedDate.toString())
+                    }
+                },
+                onCompleteBox = { box ->
+                    scope.launch {
+                        repository.upsertTaskBox(box.copy(checked = true, moved = false))
+                        dayTaskBoxes = repository.getTaskBoxesForDate(selectedDate.toString())
+                        unfinishedBoxes = repository.getAllOpenTaskBoxesBefore(selectedDate.toString())
+                    }
+                },
+                onLassoExtractToAppointment = { pngBytes, isTask, dateIso ->
+                    if (settings.geminiApiKey.isBlank()) {
+                        showBanner(QalamStrings.needApiKeyMsg(lang))
+                    } else {
+                        scope.launch {
+                            aiBusyMessage = if (lang == AppLanguage.AR) "جارٍ قراءة المنطقة المحددة باللاسو..." else "Reading lassoed selection with Gemini..."
+                            val res = geminiClient.recognizeHandwriting(
+                                apiKey = settings.geminiApiKey,
+                                model = settings.geminiModel,
+                                pngBytes = pngBytes,
+                                referenceDateIso = dateIso,
+                                uiLanguage = lang
+                            )
+                            aiBusyMessage = null
+                            res.onSuccess { ocr ->
+                                val items = if (ocr.extractedItems.isNotEmpty()) {
+                                    ocr.extractedItems.map { it.copy(isTask = isTask || it.isTask) }
+                                } else if (ocr.text.isNotBlank()) {
+                                    listOf(ExtractedItem(title = ocr.text.lines().first().take(80), dateIso = dateIso, isTask = isTask, notes = ocr.text))
+                                } else {
+                                    emptyList()
+                                }
+                                if (items.isNotEmpty()) pendingExtractedItems = items
+                            }.onFailure { err ->
+                                showBanner("Lasso AI Error: ${err.message}")
+                            }
+                        }
+                    }
+                },
                 onSelectDate = { navigateToDate(it, openDayTab = false) },
                 onSelectPageIndex = { currentPageIndex = it },
                 onAddPage = { tpl ->
@@ -858,6 +1018,45 @@ fun QalamApp(
                     }
                 },
                 onOpenDateInDayView = { date -> navigateToDate(date, openDayTab = true) }
+            )
+
+            MainDestination.PEOPLE -> PeopleScreen(
+                settings = settings,
+                people = people,
+                onUpsertPerson = { p ->
+                    scope.launch {
+                        repository.upsertPerson(p)
+                        people = repository.getAllPeople()
+                    }
+                },
+                onDeletePerson = { name ->
+                    scope.launch {
+                        repository.deletePerson(name)
+                        people = repository.getAllPeople()
+                    }
+                },
+                onInsertTagToDay = { tag ->
+                    scope.launch {
+                        val updated = repository.appendToDailyNote(selectedDate.toString(), tag)
+                        dailyNoteText = updated.textContent
+                        allDailyNotes = withContext(Dispatchers.IO) { repository.getAllNonEmptyDailyNotesSync().values.toList() }
+                        showBanner(if (lang == AppLanguage.AR) "تم إدراج $tag في ملاحظات اليوم." else "Inserted $tag into Daily Notes.")
+                        destination = MainDestination.DAY
+                    }
+                }
+            )
+
+            MainDestination.SEARCH -> SearchScreen(
+                settings = settings,
+                allDailyNotes = allDailyNotes,
+                allAppointments = allAppointments,
+                allMeetings = meetings,
+                dayNotesArchive = dayNotesArchive,
+                onJumpToDay = { date -> navigateToDate(date, openDayTab = true) },
+                onOpenMeeting = { mId ->
+                    selectedMeetingId = mId
+                    destination = MainDestination.MEETINGS
+                }
             )
 
             MainDestination.MEETINGS -> MeetingsScreen(
@@ -1373,6 +1572,8 @@ private fun navIcon(dest: MainDestination): ImageVector = when (dest) {
     MainDestination.YEAR -> Icons.Default.CalendarViewMonth
     MainDestination.HOLIDAYS -> Icons.Default.Celebration
     MainDestination.AGENDA -> Icons.AutoMirrored.Filled.EventNote
+    MainDestination.PEOPLE -> Icons.Default.People
+    MainDestination.SEARCH -> Icons.Default.Search
     MainDestination.MEETINGS -> Icons.Default.Mic
     MainDestination.SETTINGS -> Icons.Default.Settings
 }

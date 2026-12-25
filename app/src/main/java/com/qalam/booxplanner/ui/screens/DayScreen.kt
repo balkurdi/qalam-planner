@@ -29,10 +29,12 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AssignmentReturn
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixNormal
 import androidx.compose.material.icons.filled.BorderColor
 import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -42,9 +44,12 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.LinearScale
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Splitscreen
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
@@ -86,11 +91,16 @@ import com.qalam.booxplanner.model.AppSettings
 import com.qalam.booxplanner.model.Appointment
 import com.qalam.booxplanner.model.EraserMode
 import com.qalam.booxplanner.model.EraserWidthPreset
+import com.qalam.booxplanner.model.ExternalCalendarEvent
 import com.qalam.booxplanner.model.HandwritingPage
 import com.qalam.booxplanner.model.InkStroke
+import com.qalam.booxplanner.model.LassoMode
+import com.qalam.booxplanner.model.NoteLink
 import com.qalam.booxplanner.model.PaperTemplate
 import com.qalam.booxplanner.model.PenTool
 import com.qalam.booxplanner.model.StrokeWidthPreset
+import com.qalam.booxplanner.model.TaskCheckbox
+import com.qalam.booxplanner.model.formatTimeDisplay
 import com.qalam.booxplanner.ui.components.AppointmentEditorDialog
 import com.qalam.booxplanner.ui.components.BooxCard
 import com.qalam.booxplanner.ui.components.BooxChip
@@ -98,6 +108,8 @@ import com.qalam.booxplanner.ui.components.BooxOutlinedButton
 import com.qalam.booxplanner.ui.components.BooxPrimaryButton
 import com.qalam.booxplanner.ui.components.ExternalNotesViewerDialog
 import com.qalam.booxplanner.ui.components.HolidayBanner
+import com.qalam.booxplanner.ui.components.LinkedNotesDialog
+import com.qalam.booxplanner.ui.components.RolloverTasksDialog
 import com.qalam.booxplanner.ui.i18n.QalamStrings
 import com.qalam.booxplanner.ui.theme.BooxColors
 import java.time.LocalDate
@@ -124,10 +136,27 @@ fun DayScreen(
     externalFolderFiles: List<ExternalNoteFile> = emptyList(),
     isExternalScanning: Boolean = false,
     syncReloadToken: Int = 0,
+    externalDayEvents: List<ExternalCalendarEvent> = emptyList(),
+    dayLinks: List<NoteLink> = emptyList(),
+    dayTaskBoxes: List<TaskCheckbox> = emptyList(),
+    unfinishedAppointments: List<Appointment> = emptyList(),
+    unfinishedBoxes: List<TaskCheckbox> = emptyList(),
+    previousDayNoteText: String = "",
+    previousDayDateIso: String = "",
     onPickDayNotesZip: () -> Unit = {},
     onPickExternalFolder: () -> Unit = {},
     onRefreshExternalSources: () -> Unit = {},
     onToggleFocusWritingMode: () -> Unit = {},
+    onGenerateMorningPlan: () -> Unit = {},
+    onAddNoteLink: (targetDateIso: String, note: String) -> Unit = { _, _ -> },
+    onDeleteNoteLink: (Long) -> Unit = {},
+    onAddTaskBox: (x: Float, y: Float) -> Unit = { _, _ -> },
+    onToggleTaskBox: (String) -> Unit = {},
+    onCarryTaskBoxTomorrow: (String) -> Unit = {},
+    onMoveAppointmentToDate: (Appointment, LocalDate) -> Unit = { _, _ -> },
+    onMoveBoxToDate: (TaskCheckbox, LocalDate) -> Unit = { _, _ -> },
+    onCompleteBox: (TaskCheckbox) -> Unit = {},
+    onLassoExtractToAppointment: (pngBytes: ByteArray, isTask: Boolean, dateIso: String) -> Unit = { _, _, _ -> },
     onSelectDate: (LocalDate) -> Unit,
     onSelectPageIndex: (Int) -> Unit,
     onAddPage: (PaperTemplate) -> Unit,
@@ -157,11 +186,13 @@ fun DayScreen(
 
     // Active pen & eraser state
     var activeTool by remember { mutableStateOf(PenTool.PEN) }
+    var lastPenTool by remember { mutableStateOf(PenTool.PEN) }
     var activeInkColor by remember { mutableIntStateOf(BooxColors.InkPalette[0].second) }
     var activeHighlighterColor by remember { mutableIntStateOf(BooxColors.HighlighterPalette[0].second) }
     var widthPreset by remember { mutableStateOf(StrokeWidthPreset.MEDIUM) }
     var eraserMode by remember { mutableStateOf(EraserMode.REGULAR) }
     var eraserWidth by remember { mutableStateOf(EraserWidthPreset.MEDIUM) }
+    var lassoMode by remember { mutableStateOf(LassoMode.ERASE) }
 
     // Menus & Dialogs state
     var canUndo by remember { mutableStateOf(false) }
@@ -175,6 +206,10 @@ fun DayScreen(
     var showClearDialogStep2 by remember { mutableStateOf(false) }
     var showDatePickerDialog by remember { mutableStateOf(false) }
     var showExternalReaderDialog by remember { mutableStateOf(false) }
+    var showRolloverDialog by remember { mutableStateOf(false) }
+    var showLinkedNotesDialog by remember { mutableStateOf(false) }
+    var showDualDaysPanel by remember { mutableStateOf(false) }
+    var showMorningPlanCard by remember { mutableStateOf(false) }
     var activeSubTab by remember { mutableStateOf(DaySubTab.CANVAS) }
     var showLandscapeSidePanel by remember { mutableStateOf(false) }
 
@@ -218,6 +253,8 @@ fun DayScreen(
         showClearDialogStep2 ||
         showDatePickerDialog ||
         showExternalReaderDialog ||
+        showRolloverDialog ||
+        showLinkedNotesDialog ||
         showNewAppointmentDialog ||
         editingAppointment != null
 
@@ -438,6 +475,111 @@ fun DayScreen(
             HolidayBanner(holidays = holidays, lang = lang)
         }
 
+        // 2B. Compact v1.7.0 Smart Actions Row (hidden in focus writing mode)
+        if (!isFocusWritingMode) {
+            val rolloverCount = unfinishedAppointments.size + unfinishedBoxes.size
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BooxChip(
+                    label = if (lang == AppLanguage.AR)
+                        (if (rolloverCount > 0) "ابدأ يومك ($rolloverCount)" else "مهام سابقة")
+                    else
+                        (if (rolloverCount > 0) "Carry Over ($rolloverCount)" else "Rollover"),
+                    selected = rolloverCount > 0,
+                    accentColor = BooxColors.Crimson,
+                    onClick = { showRolloverDialog = true }
+                )
+                BooxChip(
+                    label = if (lang == AppLanguage.AR) "☀ خطة الصباح" else "☀ Morning Plan",
+                    selected = showMorningPlanCard,
+                    accentColor = BooxColors.Navy,
+                    onClick = {
+                        showMorningPlanCard = !showMorningPlanCard
+                        if (showMorningPlanCard && settings.morningPlanDateIso != dateIso && settings.morningPlanText.isBlank()) {
+                            onGenerateMorningPlan()
+                        }
+                    }
+                )
+                BooxChip(
+                    label = if (lang == AppLanguage.AR)
+                        (if (dayLinks.isNotEmpty()) "ربط (${dayLinks.size})" else "ربط الأيام")
+                    else
+                        (if (dayLinks.isNotEmpty()) "Links (${dayLinks.size})" else "Link Days"),
+                    selected = dayLinks.isNotEmpty(),
+                    accentColor = BooxColors.Forest,
+                    onClick = { showLinkedNotesDialog = true }
+                )
+                BooxChip(
+                    label = if (lang == AppLanguage.AR) "☑ + مربع مهمة" else "☑ + Task Box",
+                    selected = false,
+                    accentColor = BooxColors.Navy,
+                    onClick = {
+                        val baseY = (inkViewRef?.getScrollOffsetY() ?: 0f) + (80f + dayTaskBoxes.size * 42f) * density
+                        val baseX = if (lang == AppLanguage.AR) 760f else 36f * density
+                        onAddTaskBox(baseX, baseY)
+                    }
+                )
+                BooxChip(
+                    label = if (lang == AppLanguage.AR) "عرض يومين" else "Dual Days",
+                    selected = showDualDaysPanel,
+                    accentColor = BooxColors.InkBlack,
+                    onClick = { showDualDaysPanel = !showDualDaysPanel }
+                )
+                if (externalDayEvents.isNotEmpty()) {
+                    val hasOutlook = externalDayEvents.any { it.isOutlook }
+                    BooxChip(
+                        label = if (lang == AppLanguage.AR)
+                            "${if (hasOutlook) "Outlook/" else ""}تقويم (${externalDayEvents.size})"
+                        else
+                            "${if (hasOutlook) "Outlook/" else ""}Cal (${externalDayEvents.size})",
+                        selected = true,
+                        accentColor = BooxColors.Forest,
+                        onClick = {
+                            showLandscapeSidePanel = true
+                            activeSubTab = DaySubTab.SCHEDULE
+                        }
+                    )
+                }
+            }
+        }
+
+        // 2C. Collapsible Morning Plan Card
+        if (showMorningPlanCard && !isFocusWritingMode) {
+            BooxCard(modifier = Modifier.fillMaxWidth(), borderColor = BooxColors.Navy) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (lang == AppLanguage.AR) "☀ خطة الصباح اليومية (Gemini)" else "☀ Daily Morning Plan (Gemini)",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        color = BooxColors.Navy
+                    )
+                    BooxOutlinedButton(
+                        text = if (lang == AppLanguage.AR) "تحديث الخطة" else "Refresh Plan",
+                        onClick = onGenerateMorningPlan
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                val planText = if (settings.morningPlanDateIso == dateIso && settings.morningPlanText.isNotBlank()) {
+                    settings.morningPlanText
+                } else {
+                    if (lang == AppLanguage.AR)
+                        "اضغط «تحديث الخطة» لتوليد أهم 3 أولويات اليوم + المواعيد (بما فيها Outlook) + المهام المفتوحة + متابعات الأشخاص."
+                    else
+                        "Tap \"Refresh Plan\" to generate today's top 3 priorities, schedule (incl. Outlook), open tasks, and follow-ups."
+                }
+                Text(text = planText, fontSize = 12.sp, color = BooxColors.InkBlack)
+            }
+        }
+
         // 3. AI Busy Status Banner
         if (aiBusyMessage != null) {
             Row(
@@ -564,6 +706,14 @@ fun DayScreen(
                     },
                     onBindView = { view ->
                         inkViewRef = view
+                        view.setAdvancedPenSettings(
+                            pressureSensitivity = settings.pressureSensitivity,
+                            scribbleToEraseEnabled = settings.scribbleToEraseEnabled,
+                            autoReturnToPenAfterErase = settings.autoReturnToPenAfterErase,
+                            eraserButtonAction = settings.eraserButtonAction,
+                            lassoMode = lassoMode
+                        )
+                        view.setTaskBoxes(dayTaskBoxes)
                         view.onToolbarStateChanged = { u, r, _ ->
                             if (canUndo != u) canUndo = u
                             if (canRedo != r) canRedo = r
@@ -571,6 +721,14 @@ fun DayScreen(
                         view.onFingerRejectedHint = {
                             onShowQuietHeaderHint(QalamStrings.fingerRejectedHint(lang))
                         }
+                        view.onAutoReturnToPen = {
+                            activeTool = lastPenTool
+                        }
+                        view.onLassoExtractToAppointment = { pngBytes, isTask ->
+                            onLassoExtractToAppointment(pngBytes, isTask, dateIso)
+                        }
+                        view.onToggleTaskBox = onToggleTaskBox
+                        view.onCarryTaskBoxTomorrow = onCarryTaskBoxTomorrow
                         view.onDebouncedSave = { key, tpl, strokesSnapshot ->
                             val parts = key.split("|")
                             if (parts.size == 2) {
@@ -583,6 +741,7 @@ fun DayScreen(
                 )
             }
 
+            val showAnySidePanel = (showLandscapeSidePanel || showDualDaysPanel) && !isFocusWritingMode
             if (isWide) {
                 Row(
                     modifier = Modifier.fillMaxSize(),
@@ -590,37 +749,93 @@ fun DayScreen(
                 ) {
                     Column(
                         modifier = Modifier
-                            .weight(if (showLandscapeSidePanel && !isFocusWritingMode) 0.68f else 1f)
+                            .weight(if (showAnySidePanel) 0.66f else 1f)
                             .fillMaxHeight(),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         RenderCanvasWorkspace(showSideToggle = !isFocusWritingMode)
                     }
 
-                    if (showLandscapeSidePanel && !isFocusWritingMode) {
+                    if (showAnySidePanel) {
                         Column(
                             modifier = Modifier
-                                .weight(0.32f)
+                                .weight(0.34f)
                                 .fillMaxHeight()
                                 .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            DailyTypedNotesCard(
-                                text = dailyNoteText,
-                                lang = lang,
-                                onTextChanged = onUpdateDailyNoteText,
-                                onExtractAi = { onExtractFromDailyNotes(dailyNoteText, dateIso) }
-                            )
-                            DayScheduleCard(
-                                appointments = dayAppointments,
-                                lang = lang,
-                                onAddClick = { showNewAppointmentDialog = true },
-                                onToggleComplete = { appt ->
-                                    onUpsertAppointment(appt.copy(isCompleted = !appt.isCompleted))
-                                },
-                                onEditClick = { editingAppointment = it },
-                                onSyncClick = onSyncAppointmentToCalendar
-                            )
+                            if (showDualDaysPanel) {
+                                BooxCard(modifier = Modifier.fillMaxWidth(), borderColor = BooxColors.InkBlack) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (lang == AppLanguage.AR) "عرض يومين: $previousDayDateIso" else "Dual Day: $previousDayDateIso",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            color = BooxColors.InkBlack
+                                        )
+                                        BooxOutlinedButton(
+                                            text = if (lang == AppLanguage.AR) "فتح" else "Open",
+                                            onClick = {
+                                                runCatching { LocalDate.parse(previousDayDateIso) }.getOrNull()?.let(onSelectDate)
+                                            }
+                                        )
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    val prevDnText = dayNotesArchive?.days?.get(previousDayDateIso)?.text.orEmpty()
+                                    val combined = listOf(previousDayNoteText, prevDnText).filter { it.isNotBlank() }.joinToString("\n---\n")
+                                    Text(
+                                        text = combined.ifBlank {
+                                            if (lang == AppLanguage.AR) "لا توجد ملاحظات نصية مسجّلة لليوم السابق." else "No typed notes for the previous day."
+                                        },
+                                        fontSize = 12.sp,
+                                        color = BooxColors.SlateDark
+                                    )
+                                }
+                            }
+                            if (externalDayEvents.isNotEmpty()) {
+                                BooxCard(modifier = Modifier.fillMaxWidth(), borderColor = BooxColors.Forest) {
+                                    Text(
+                                        text = if (lang == AppLanguage.AR) "مواعيد Outlook والتقويم الخارجي" else "Outlook & Device Calendar",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        color = BooxColors.Forest
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    externalDayEvents.forEach { ev ->
+                                        val timeTxt = if (ev.isAllDay) (if (lang == AppLanguage.AR) "طوال اليوم" else "All day")
+                                        else formatTimeDisplay(ev.startTime, settings.timeFormat, lang)
+                                        val srcBadge = if (ev.isOutlook) "Outlook" else ev.calendarName.ifBlank { "Calendar" }
+                                        Text(
+                                            text = "• [$srcBadge] $timeTxt — ${ev.title}",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = BooxColors.InkBlack
+                                        )
+                                    }
+                                }
+                            }
+                            if (showLandscapeSidePanel) {
+                                DailyTypedNotesCard(
+                                    text = dailyNoteText,
+                                    lang = lang,
+                                    onTextChanged = onUpdateDailyNoteText,
+                                    onExtractAi = { onExtractFromDailyNotes(dailyNoteText, dateIso) }
+                                )
+                                DayScheduleCard(
+                                    appointments = dayAppointments,
+                                    lang = lang,
+                                    onAddClick = { showNewAppointmentDialog = true },
+                                    onToggleComplete = { appt ->
+                                        onUpsertAppointment(appt.copy(isCompleted = !appt.isCompleted))
+                                    },
+                                    onEditClick = { editingAppointment = it },
+                                    onSyncClick = onSyncAppointmentToCalendar
+                                )
+                            }
                         }
                     }
                 }
@@ -825,6 +1040,35 @@ fun DayScreen(
                 editingAppointment = null
                 onDeleteAppointment(id)
             }
+        )
+    }
+
+    if (showRolloverDialog) {
+        RolloverTasksDialog(
+            targetDate = selectedDate,
+            unfinishedAppointments = unfinishedAppointments,
+            unfinishedBoxes = unfinishedBoxes,
+            lang = lang,
+            onMoveAppointmentToDate = { appt, d -> onMoveAppointmentToDate(appt, d) },
+            onCompleteAppointment = { appt -> onUpsertAppointment(appt.copy(isCompleted = true)) },
+            onMoveBoxToDate = { box, d -> onMoveBoxToDate(box, d) },
+            onCompleteBox = onCompleteBox,
+            onDismiss = { showRolloverDialog = false }
+        )
+    }
+
+    if (showLinkedNotesDialog) {
+        LinkedNotesDialog(
+            currentDateIso = dateIso,
+            links = dayLinks,
+            lang = lang,
+            onAddLink = onAddNoteLink,
+            onDeleteLink = onDeleteNoteLink,
+            onJumpToDate = { d ->
+                showLinkedNotesDialog = false
+                onSelectDate(d)
+            },
+            onDismiss = { showLinkedNotesDialog = false }
         )
     }
 }

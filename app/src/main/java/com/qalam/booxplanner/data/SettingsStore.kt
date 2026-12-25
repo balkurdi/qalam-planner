@@ -3,7 +3,9 @@ package com.qalam.booxplanner.data
 import android.content.Context
 import com.qalam.booxplanner.model.AppLanguage
 import com.qalam.booxplanner.model.AppSettings
+import com.qalam.booxplanner.model.EraserButtonAction
 import com.qalam.booxplanner.model.PaperTemplate
+import com.qalam.booxplanner.model.TimeFormatMode
 import com.qalam.booxplanner.model.WeekStartDay
 
 class SettingsStore(context: Context) {
@@ -25,6 +27,17 @@ class SettingsStore(context: Context) {
                     ?: PaperTemplate.ARABIC_RULED.name
             )
         }.getOrDefault(PaperTemplate.ARABIC_RULED)
+
+        val timeFormat = runCatching {
+            TimeFormatMode.valueOf(prefs.getString(KEY_TIME_FORMAT, TimeFormatMode.HOUR_12.name) ?: TimeFormatMode.HOUR_12.name)
+        }.getOrDefault(TimeFormatMode.HOUR_12)
+
+        val eraserBtn = runCatching {
+            EraserButtonAction.valueOf(
+                prefs.getString(KEY_ERASER_BUTTON_ACTION, EraserButtonAction.REGULAR.name)
+                    ?: EraserButtonAction.REGULAR.name
+            )
+        }.getOrDefault(EraserButtonAction.REGULAR)
 
         val calIdRaw = prefs.getLong(KEY_CALENDAR_ID, -1L)
         val savedUpdateUrl = prefs.getString(KEY_UPDATE_FEED_URL, DEFAULT_UPDATE_FEED_URL)?.trim().orEmpty()
@@ -54,7 +67,15 @@ class SettingsStore(context: Context) {
             externalNotesTreeUri = prefs.getString(KEY_EXTERNAL_NOTES_URI, "") ?: "",
             externalNotesFolderName = prefs.getString(KEY_EXTERNAL_NOTES_FOLDER_NAME, "") ?: "",
             dayNotesSyncZipUri = prefs.getString(KEY_DAYNOTES_ZIP_URI, "") ?: "",
-            dayNotesSyncZipName = prefs.getString(KEY_DAYNOTES_ZIP_NAME, "") ?: ""
+            dayNotesSyncZipName = prefs.getString(KEY_DAYNOTES_ZIP_NAME, "") ?: "",
+            timeFormat = timeFormat,
+            pressureSensitivity = prefs.getFloat(KEY_PRESSURE_SENSITIVITY, 1.0f).coerceIn(0.5f, 1.6f),
+            autoReturnToPenAfterErase = prefs.getBoolean(KEY_AUTO_RETURN_PEN, false),
+            eraserButtonAction = eraserBtn,
+            scribbleToEraseEnabled = prefs.getBoolean(KEY_SCRIBBLE_ERASE, true),
+            showDeviceCalendarEvents = prefs.getBoolean(KEY_SHOW_DEVICE_CALENDAR, true),
+            morningPlanDateIso = prefs.getString(KEY_MORNING_PLAN_DATE, "") ?: "",
+            morningPlanText = prefs.getString(KEY_MORNING_PLAN_TEXT, "") ?: ""
         )
     }
 
@@ -76,6 +97,14 @@ class SettingsStore(context: Context) {
             .putString(KEY_EXTERNAL_NOTES_FOLDER_NAME, settings.externalNotesFolderName.trim())
             .putString(KEY_DAYNOTES_ZIP_URI, settings.dayNotesSyncZipUri.trim())
             .putString(KEY_DAYNOTES_ZIP_NAME, settings.dayNotesSyncZipName.trim())
+            .putString(KEY_TIME_FORMAT, settings.timeFormat.name)
+            .putFloat(KEY_PRESSURE_SENSITIVITY, settings.pressureSensitivity.coerceIn(0.5f, 1.6f))
+            .putBoolean(KEY_AUTO_RETURN_PEN, settings.autoReturnToPenAfterErase)
+            .putString(KEY_ERASER_BUTTON_ACTION, settings.eraserButtonAction.name)
+            .putBoolean(KEY_SCRIBBLE_ERASE, settings.scribbleToEraseEnabled)
+            .putBoolean(KEY_SHOW_DEVICE_CALENDAR, settings.showDeviceCalendarEvents)
+            .putString(KEY_MORNING_PLAN_DATE, settings.morningPlanDateIso)
+            .putString(KEY_MORNING_PLAN_TEXT, settings.morningPlanText)
             .apply()
     }
 
@@ -100,5 +129,13 @@ class SettingsStore(context: Context) {
         private const val KEY_EXTERNAL_NOTES_FOLDER_NAME = "external_notes_folder_name"
         private const val KEY_DAYNOTES_ZIP_URI = "daynotes_sync_zip_uri"
         private const val KEY_DAYNOTES_ZIP_NAME = "daynotes_sync_zip_name"
+        private const val KEY_TIME_FORMAT = "time_format_mode"
+        private const val KEY_PRESSURE_SENSITIVITY = "pressure_sensitivity"
+        private const val KEY_AUTO_RETURN_PEN = "auto_return_pen_after_erase"
+        private const val KEY_ERASER_BUTTON_ACTION = "eraser_button_action"
+        private const val KEY_SCRIBBLE_ERASE = "scribble_to_erase_enabled"
+        private const val KEY_SHOW_DEVICE_CALENDAR = "show_device_calendar_events"
+        private const val KEY_MORNING_PLAN_DATE = "morning_plan_date_iso"
+        private const val KEY_MORNING_PLAN_TEXT = "morning_plan_text"
     }
 }

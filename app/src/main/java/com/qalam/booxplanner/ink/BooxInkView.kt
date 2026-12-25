@@ -22,11 +22,14 @@ import com.onyx.android.sdk.data.note.TouchPoint
 import com.onyx.android.sdk.pen.RawInputCallback
 import com.onyx.android.sdk.pen.TouchHelper
 import com.onyx.android.sdk.pen.data.TouchPointList
+import com.qalam.booxplanner.model.EraserButtonAction
 import com.qalam.booxplanner.model.EraserMode
 import com.qalam.booxplanner.model.InkStroke
+import com.qalam.booxplanner.model.LassoMode
 import com.qalam.booxplanner.model.PaperTemplate
 import com.qalam.booxplanner.model.PenTool
 import com.qalam.booxplanner.model.StrokePoint
+import com.qalam.booxplanner.model.TaskCheckbox
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -188,6 +191,62 @@ class BooxInkView @JvmOverloads constructor(
     var onDebouncedSave: ((pageKey: String, template: PaperTemplate, strokesSnapshot: List<InkStroke>) -> Unit)? = null
     var onFingerRejectedHint: (() -> Unit)? = null
     var onHardwareInkStatusChanged: ((active: Boolean) -> Unit)? = null
+    var onAutoReturnToPen: (() -> Unit)? = null
+    var onLassoExtractToAppointment: ((pngBytes: ByteArray, isTask: Boolean) -> Unit)? = null
+    var onToggleTaskBox: ((boxId: String) -> Unit)? = null
+    var onCarryTaskBoxTomorrow: ((boxId: String) -> Unit)? = null
+    var onAudioLinkedStrokeTapped: ((offsetMs: Long) -> Unit)? = null
+
+    // v1.7.0 Advanced stylus, gesture, lasso & task checkbox state
+    private var pressureSensitivity: Float = 1.0f
+    private var scribbleToEraseEnabled: Boolean = true
+    private var autoReturnToPenAfterErase: Boolean = false
+    private var eraserButtonAction: EraserButtonAction = EraserButtonAction.REGULAR
+    private var activeLassoMode: LassoMode = LassoMode.ERASE
+    private var recordingStartEpochMs: Long? = null
+    private var taskBoxes: List<TaskCheckbox> = emptyList()
+
+    private val taskBoxBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.0f * density
+        color = 0xFF1A365D.toInt()
+    }
+    private val taskBoxFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.WHITE
+    }
+    private val taskBoxLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF2D3A46.toInt()
+        textSize = 12f * density
+        isFakeBoldText = true
+    }
+
+    fun setAdvancedPenSettings(
+        pressureSensitivity: Float,
+        scribbleToEraseEnabled: Boolean,
+        autoReturnToPenAfterErase: Boolean,
+        eraserButtonAction: EraserButtonAction,
+        lassoMode: LassoMode
+    ) {
+        this.pressureSensitivity = pressureSensitivity.coerceIn(0.5f, 1.6f)
+        this.scribbleToEraseEnabled = scribbleToEraseEnabled
+        this.autoReturnToPenAfterErase = autoReturnToPenAfterErase
+        this.eraserButtonAction = eraserButtonAction
+        this.activeLassoMode = lassoMode
+    }
+
+    fun setTaskBoxes(boxes: List<TaskCheckbox>) {
+        if (taskBoxes != boxes) {
+            taskBoxes = boxes
+            invalidate()
+        }
+    }
+
+    fun setRecordingStartEpoch(epochMs: Long?) {
+        recordingStartEpochMs = epochMs
+    }
+
+    fun getScrollOffsetY(): Float = scrollOffsetY
 
     private val eraseFlushRunnable = Runnable {
         eraseFlushScheduled = false
@@ -471,7 +530,42 @@ class BooxInkView @JvmOverloads constructor(
             canvas.drawPath(fallbackLassoPath, lassoPaint)
             canvas.restore()
         }
+        drawTaskBoxes(canvas)
         drawVerticalScrollbarIndicator(canvas)
+    }
+
+    private fun drawTaskBoxes(canvas: Canvas) {
+        if (taskBoxes.isEmpty()) return
+        val sy = scrollOffsetY
+        val boxSize = 20f * density
+        for (box in taskBoxes) {
+            val left = box.x
+            val top = box.y - sy
+            if (top + boxSize < -16f || top > height + 16f) continue
+            val right = left + boxSize
+            val bottom = top + boxSize
+            canvas.drawRoundRect(left, top, right, bottom, 4f * density, 4f * density, taskBoxFillPaint)
+            taskBoxBorderPaint.color = when {
+                box.checked -> 0xFF1B5E20.toInt()
+                box.moved -> 0xFFB45309.toInt()
+                box.priority > 0 -> 0xFFB71C1C.toInt()
+                else -> 0xFF1A365D.toInt()
+            }
+            canvas.drawRoundRect(left, top, right, bottom, 4f * density, 4f * density, taskBoxBorderPaint)
+            if (box.checked) {
+                canvas.drawLine(left + boxSize * 0.22f, top + boxSize * 0.54f, left + boxSize * 0.44f, top + boxSize * 0.76f, taskBoxBorderPaint)
+                canvas.drawLine(left + boxSize * 0.44f, top + boxSize * 0.76f, left + boxSize * 0.80f, top + boxSize * 0.26f, taskBoxBorderPaint)
+            } else if (box.moved) {
+                canvas.drawLine(left + boxSize * 0.24f, top + boxSize * 0.5f, left + boxSize * 0.76f, top + boxSize * 0.5f, taskBoxBorderPaint)
+                canvas.drawLine(left + boxSize * 0.56f, top + boxSize * 0.3f, left + boxSize * 0.76f, top + boxSize * 0.5f, taskBoxBorderPaint)
+                canvas.drawLine(left + boxSize * 0.56f, top + boxSize * 0.7f, left + boxSize * 0.76f, top + boxSize * 0.5f, taskBoxBorderPaint)
+            }
+            if (box.label.isNotBlank()) {
+                val tx = if (isRtlLayout) left - 6f * density else right + 6f * density
+                taskBoxLabelPaint.textAlign = if (isRtlLayout) Paint.Align.RIGHT else Paint.Align.LEFT
+                canvas.drawText(box.label.take(36), tx, top + boxSize * 0.76f, taskBoxLabelPaint)
+            }
+        }
     }
 
     private fun drawVerticalScrollbarIndicator(canvas: Canvas) {
@@ -808,13 +902,96 @@ class BooxInkView @JvmOverloads constructor(
                 return
             }
 
-            val captured = pts.map { toStrokePoint(it, sy) }
+            val captured = pts.map { tp ->
+                val sp = toStrokePoint(tp, sy)
+                val recStart = recordingStartEpochMs
+                if (recStart != null && recStart > 0L) {
+                    sp.copy(timestamp = System.currentTimeMillis() - recStart)
+                } else {
+                    sp
+                }
+            }
             val toolSnap = activeTool
             val colorSnap = activeColorInt
             val widthSnap = activeWidthDp
 
             mainHandler.post {
                 if (captured.isEmpty()) return@post
+
+                // 1. Quick task signals (checkmark ✓ / slash /) drawn over a task checkbox
+                if (taskBoxes.isNotEmpty() && toolSnap == PenTool.PEN) {
+                    val b = InkGestureDetector.computeBounds(captured)
+                    if (b != null) {
+                        val hitBox = taskBoxes.firstOrNull { box ->
+                            val size = 26f * density
+                            b.centerX in (box.x - 10f * density)..(box.x + size + 10f * density) &&
+                                b.centerY in (box.y - 10f * density)..(box.y + size + 10f * density)
+                        }
+                        if (hitBox != null) {
+                            when (InkGestureDetector.detectQuickTaskSignal(captured, density)) {
+                                InkGestureDetector.QuickTaskSignal.CHECK_DONE -> {
+                                    onToggleTaskBox?.invoke(hitBox.id)
+                                    clearHardwareTrailInRectAndResume(
+                                        Rect(
+                                            floor(b.minX - 16f * density).toInt(),
+                                            floor(b.minY - sy - 16f * density).toInt(),
+                                            ceil(b.maxX + 16f * density).toInt(),
+                                            ceil(b.maxY - sy + 16f * density).toInt()
+                                        )
+                                    )
+                                    return@post
+                                }
+                                InkGestureDetector.QuickTaskSignal.SLASH_CARRY_TOMORROW -> {
+                                    onCarryTaskBoxTomorrow?.invoke(hitBox.id)
+                                    clearHardwareTrailInRectAndResume(
+                                        Rect(
+                                            floor(b.minX - 16f * density).toInt(),
+                                            floor(b.minY - sy - 16f * density).toInt(),
+                                            ceil(b.maxX + 16f * density).toInt(),
+                                            ceil(b.maxY - sy + 16f * density).toInt()
+                                        )
+                                    )
+                                    return@post
+                                }
+                                InkGestureDetector.QuickTaskSignal.NONE -> Unit
+                            }
+                        }
+                    }
+                }
+
+                // 2. Scribble-to-Erase gesture detection (zigzag back-and-forth over existing ink)
+                if (scribbleToEraseEnabled && toolSnap != PenTool.HIGHLIGHTER && InkGestureDetector.isScribbleErase(captured, density)) {
+                    val b = InkGestureDetector.computeBounds(captured)
+                    if (b != null) {
+                        val poly = listOf(
+                            b.minX to b.minY,
+                            b.maxX to b.minY,
+                            b.maxX to b.maxY,
+                            b.minX to b.maxY
+                        )
+                        val res = StrokeEraserEngine.eraseInsideLasso(strokes, poly, density, strokeBounds)
+                        val clearRect = Rect(
+                            floor(b.minX - 18f * density).toInt(),
+                            floor(b.minY - sy - 18f * density).toInt(),
+                            ceil(b.maxX + 18f * density).toInt(),
+                            ceil(b.maxY - sy + 18f * density).toInt()
+                        )
+                        if (res.changed) {
+                            pushUndoSnapshot()
+                            strokes.clear()
+                            strokes.addAll(res.strokes)
+                            rebuildStrokeBounds()
+                            res.dirtyBounds?.let { db -> clearRect.union(boundsToScreenRect(db, (14f * density).toInt())) }
+                            val safe = clampRectToView(clearRect)
+                            if (!safe.isEmpty) redrawInkInClipRect(safe) else redrawAllInkToBitmap()
+                            markDirtyAndScheduleSave()
+                            notifyToolbarState()
+                            clearHardwareTrailInRectAndResume(clearRect)
+                            return@post
+                        }
+                    }
+                }
+
                 pushUndoSnapshot()
                 val stroke = InkStroke(
                     tool = toolSnap,
@@ -964,6 +1141,21 @@ class BooxInkView @JvmOverloads constructor(
         )
 
         if (poly.size >= 3) {
+            if (activeLassoMode == LassoMode.CREATE_EVENT || activeLassoMode == LassoMode.CREATE_TASK) {
+                val selectedStrokes = strokes.filterIndexed { idx, s ->
+                    val b = strokeBounds.getOrNull(idx)
+                    if (b == null) false
+                    else b.maxX >= minX && b.minX <= maxX && b.maxY >= minY && b.minY <= maxY
+                }
+                if (selectedStrokes.isNotEmpty()) {
+                    val png = StrokeBitmapExporter.exportCleanWhitePng(selectedStrokes, density)
+                    if (png != null) {
+                        onLassoExtractToAppointment?.invoke(png, activeLassoMode == LassoMode.CREATE_TASK)
+                    }
+                }
+                clearHardwareTrailInRectAndResume(clearRect)
+                return
+            }
             val res = StrokeEraserEngine.eraseInsideLasso(strokes, poly, density, strokeBounds)
             if (res.changed) {
                 pushUndoSnapshot()
@@ -984,6 +1176,9 @@ class BooxInkView @JvmOverloads constructor(
             }
         }
         clearHardwareTrailInRectAndResume(clearRect)
+        if (autoReturnToPenAfterErase) {
+            onAutoReturnToPen?.invoke()
+        }
     }
 
     private fun beginRubEraseGesture(isTailButton: Boolean) {
@@ -1091,6 +1286,9 @@ class BooxInkView @JvmOverloads constructor(
             }
             markDirtyAndScheduleSave()
             notifyToolbarState()
+            if (autoReturnToPenAfterErase && activeTool == PenTool.ERASER) {
+                onAutoReturnToPen?.invoke()
+            }
         }
     }
 
@@ -1808,12 +2006,14 @@ class BooxInkView @JvmOverloads constructor(
     }
 
     private fun penStrokePx(widthDp: Float, pressure: Float): Float {
-        val factor = 0.55f + pressure.coerceIn(0.05f, 1.0f) * 0.85f
+        val adjP = (pressure * pressureSensitivity).coerceIn(0.05f, 1.0f)
+        val factor = 0.55f + adjP * 0.85f
         return max(1.2f * density, widthDp * density * factor)
     }
 
     private fun qalamNibPx(widthDp: Float, pressure: Float): Float {
-        val factor = 0.72f + pressure.coerceIn(0.05f, 1.0f) * 0.55f
+        val adjP = (pressure * pressureSensitivity).coerceIn(0.05f, 1.0f)
+        val factor = 0.72f + adjP * 0.55f
         return max(2.8f * density, widthDp * density * factor)
     }
 

@@ -162,6 +162,88 @@ data class DeviceCalendarInfo(
     val accountName: String
 )
 
+enum class TimeFormatMode {
+    HOUR_12,
+    HOUR_24
+}
+
+enum class EraserButtonAction {
+    REGULAR,
+    STROKE,
+    SELECTION,
+    HIGHLIGHTER
+}
+
+enum class LassoMode {
+    ERASE,
+    CREATE_EVENT,
+    CREATE_TASK
+}
+
+data class TaskCheckbox(
+    val id: String = UUID.randomUUID().toString(),
+    val dateIso: String,
+    val x: Float,
+    val y: Float,
+    val checked: Boolean = false,
+    val moved: Boolean = false,
+    val priority: Int = 0,
+    val dueDateIso: String = "",
+    val isSubtask: Boolean = false,
+    val label: String = ""
+)
+
+data class PersonProfile(
+    val name: String,
+    val role: String = "",
+    val notes: String = "",
+    val followUps: List<String> = emptyList(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+data class NoteLink(
+    val id: Long = 0L,
+    val sourceDateIso: String,
+    val targetDateIso: String,
+    val note: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+data class ExternalCalendarEvent(
+    val id: Long,
+    val calendarName: String,
+    val accountName: String,
+    val title: String,
+    val dateIso: String,
+    val startTime: String? = null,
+    val endTime: String? = null,
+    val location: String? = null,
+    val notes: String? = null,
+    val isAllDay: Boolean = false
+) {
+    val isOutlook: Boolean
+        get() = accountName.contains("outlook", ignoreCase = true) ||
+            accountName.contains("hotmail", ignoreCase = true) ||
+            accountName.contains("microsoft", ignoreCase = true) ||
+            accountName.contains("office365", ignoreCase = true) ||
+            calendarName.contains("outlook", ignoreCase = true)
+}
+
+enum class SearchResultKind {
+    NOTE,
+    APPOINTMENT,
+    MEETING,
+    DAYNOTES
+}
+
+data class GlobalSearchResult(
+    val kind: SearchResultKind,
+    val title: String,
+    val snippet: String,
+    val dateIso: String,
+    val meetingId: Long? = null
+)
+
 data class AppSettings(
     val language: AppLanguage = AppLanguage.EN,
     val hijriOffsetDays: Int = 0,
@@ -178,8 +260,39 @@ data class AppSettings(
     val externalNotesTreeUri: String = "",
     val externalNotesFolderName: String = "",
     val dayNotesSyncZipUri: String = "",
-    val dayNotesSyncZipName: String = ""
+    val dayNotesSyncZipName: String = "",
+    val timeFormat: TimeFormatMode = TimeFormatMode.HOUR_12,
+    val pressureSensitivity: Float = 1.0f,
+    val autoReturnToPenAfterErase: Boolean = false,
+    val eraserButtonAction: EraserButtonAction = EraserButtonAction.REGULAR,
+    val scribbleToEraseEnabled: Boolean = true,
+    val showDeviceCalendarEvents: Boolean = true,
+    val morningPlanDateIso: String = "",
+    val morningPlanText: String = ""
 )
+
+fun formatTimeDisplay(timeHhMm: String?, mode: TimeFormatMode, lang: AppLanguage): String {
+    if (timeHhMm.isNullOrBlank()) return ""
+    val parts = timeHhMm.trim().split(":")
+    val hour = parts.getOrNull(0)?.toIntOrNull() ?: return timeHhMm
+    val min = parts.getOrNull(1)?.toIntOrNull() ?: 0
+    return if (mode == TimeFormatMode.HOUR_24) {
+        String.format("%02d:%02d", hour.coerceIn(0, 23), min.coerceIn(0, 59))
+    } else {
+        val isPm = hour >= 12
+        val h12 = when {
+            hour == 0 -> 12
+            hour > 12 -> hour - 12
+            else -> hour
+        }
+        val suffix = if (lang == AppLanguage.AR) {
+            if (isPm) "م" else "ص"
+        } else {
+            if (isPm) "PM" else "AM"
+        }
+        String.format("%d:%02d %s", h12, min.coerceIn(0, 59), suffix)
+    }
+}
 
 enum class HolidayCategory {
     NATIONAL,
@@ -207,6 +320,8 @@ enum class MainDestination {
     YEAR,
     HOLIDAYS,
     AGENDA,
+    PEOPLE,
+    SEARCH,
     MEETINGS,
     SETTINGS
 }

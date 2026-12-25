@@ -49,6 +49,52 @@ class GeminiClient {
         }
     }
 
+    suspend fun generateMorningPlan(
+        apiKey: String,
+        model: String,
+        dateIso: String,
+        eventsSummary: String,
+        openTasksSummary: String,
+        peopleFollowUpsSummary: String,
+        uiLanguage: AppLanguage
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            requireKey(apiKey)
+            val langInstruction = if (uiLanguage == AppLanguage.AR)
+                "اكتب الرد بالعربية الواضحة والمختصرة وبنقاط مرتبة."
+            else
+                "Write a concise, well-structured morning briefing in English."
+            val prompt = """
+                You are a personal executive planning assistant for a user in Jordan.
+                Date: $dateIso.
+                $langInstruction
+                Produce a short crisp Morning Plan with these sections:
+                1. أهم 3 أولويات اليوم / Top 3 Priorities
+                2. جدول اليوم والمواعيد / Today's Schedule (including Outlook/device calendar events)
+                3. مهام مفتوحة ومتابعات أشخاص (#) / Open Tasks & People Follow-ups
+                4. نصيحة سريعة لتنظيم الوقت / Quick Focus Tip
+
+                Data:
+                - Schedule: $eventsSummary
+                - Open tasks: $openTasksSummary
+                - People follow-ups: $peopleFollowUpsSummary
+            """.trimIndent()
+            val body = JSONObject().apply {
+                put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject().put(
+                            "parts",
+                            JSONArray().put(JSONObject().put("text", prompt))
+                        )
+                    )
+                )
+            }
+            val raw = postGenerateContent(apiKey, model, body)
+            GeminiJsonParser.extractCandidateText(raw).trim()
+        }
+    }
+
     suspend fun recognizeHandwriting(
         apiKey: String,
         model: String,

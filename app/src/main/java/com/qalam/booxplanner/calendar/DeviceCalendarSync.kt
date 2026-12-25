@@ -145,6 +145,106 @@ object DeviceCalendarSync {
         eventId
     }
 
+    /**
+     * Reads events from ALL visible device calendars (Outlook, Google, Exchange, local BOOX)
+     * across [startDate]..[endDate] inclusive. All-day UTC events are mapped cleanly to their
+     * exact calendar date so they never bleed into two consecutive days.
+     */
+    fun readEventsForRange(
+        context: Context,
+        startDate: LocalDate,
+        endDate: LocalDate
+    ): List<com.qalam.booxplanner.model.ExternalCalendarEvent> {
+        if (!hasCalendarPermissions(context)) return emptyList()
+        val zone = ZoneId.systemDefault()
+        val utc = ZoneId.of("UTC")
+        val rangeStartMs = startDate.minusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val rangeEndMs = endDate.plusDays(2).atStartOfDay(zone).toInstant().toEpochMilli()
+
+        val uriBuilder = CalendarContract.Instances.CONTENT_URI.buildUpon()
+        ContentUris.appendId(uriBuilder, rangeStartMs)
+        ContentUris.appendId(uriBuilder, rangeEndMs)
+
+        val projection = arrayOf(
+            CalendarContract.Instances.EVENT_ID,
+            CalendarContract.Instances.TITLE,
+            CalendarContract.Instances.BEGIN,
+            CalendarContract.Instances.END,
+            CalendarContract.Instances.ALL_DAY,
+            CalendarContract.Instances.EVENT_LOCATION,
+            CalendarContract.Instances.DESCRIPTION,
+            CalendarContract.Instances.CALENDAR_DISPLAY_NAME,
+            CalendarContract.Calendars.ACCOUNT_NAME
+        )
+
+        val seenKeys = HashSet<String>()
+        val results = mutableListOf<com.qalam.booxplanner.model.ExternalCalendarEvent>()
+
+        try {
+            context.contentResolver.query(
+                uriBuilder.build(),
+                projection,
+                null,
+                null,
+                "${CalendarContract.Instances.BEGIN} ASC"
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val eventId = c.getLong(0)
+                    val title = c.getString(1)?.trim().orEmpty()
+                    if (title.isEmpty()) continue
+                    val beginMs = c.getLong(2)
+                    val endMs = c.getLong(3)
+                    val isAllDay = c.getInt(4) == 1
+                    val loc = c.getString(5)?.ifBlank { null }
+                    val desc = c.getString(6)?.ifBlank { null }
+                    val calName = c.getString(7) ?: ""
+                    val accName = c.getString(8) ?: ""
+
+                    val eventDate: LocalDate
+                    val startTimeStr: String?
+                    val endTimeStr: String?
+                    if (isAllDay) {
+                        eventDate = java.time.Instant.ofEpochMilli(beginMs).atZone(utc).toLocalDate()
+                        startTimeStr = null
+                        endTimeStr = null
+                    } else {
+                        val sdt = java.time.Instant.ofEpochMilli(beginMs).atZone(zone).toLocalDateTime()
+                        val edt = java.time.Instant.ofEpochMilli(endMs).atZone(zone).toLocalDateTime()
+                        eventDate = sdt.toLocalDate()
+                        startTimeStr = String.format("%02d:%02d", sdt.hour, sdt.minute)
+                        endTimeStr = if (edt.isAfter(sdt)) String.format("%02d:%02d", edt.hour, edt.minute) else null
+                    }
+
+                    if (eventDate.isBefore(startDate) || eventDate.isAfter(endDate)) continue
+
+                    // Deduplicate identical calendar events (common with synced Outlook/Google duplicates)
+                    val dedupeKey = "$eventDate|$title|${startTimeStr ?: "all"}"
+                    if (!seenKeys.add(dedupeKey)) continue
+
+                    results.add(
+                        com.qalam.booxplanner.model.ExternalCalendarEvent(
+                            id = eventId,
+                            calendarName = calName,
+                            accountName = accName,
+                            title = title,
+                            dateIso = eventDate.toString(),
+                            startTime = startTimeStr,
+                            endTime = endTimeStr,
+                            location = loc,
+                            notes = desc,
+                            isAllDay = isAllDay
+                        )
+                    )
+                }
+            }
+        } catch (_: SecurityException) {
+            return emptyList()
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        return results
+    }
+
     private fun insertEvent(context: Context, values: ContentValues): Long {
         val uri = context.contentResolver.insert(CalendarContract.Events.CONTENT_URI, values)
             ?: throw IllegalStateException("Failed to insert event into device calendar.")

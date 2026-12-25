@@ -224,6 +224,94 @@ fun SettingsScreen(
                     fontWeight = FontWeight.SemiBold
                 )
             }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(
+                    checked = settings.autoReturnToPenAfterErase,
+                    onCheckedChange = { onUpdateSettings(settings.copy(autoReturnToPenAfterErase = it)) },
+                    colors = CheckboxDefaults.colors(checkedColor = BooxColors.Navy)
+                )
+                Text(
+                    text = if (lang == AppLanguage.AR) "العودة التلقائية للقلم بعد المسح" else "Auto-return to pen after erasing",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(
+                    checked = settings.scribbleToEraseEnabled,
+                    onCheckedChange = { onUpdateSettings(settings.copy(scribbleToEraseEnabled = it)) },
+                    colors = CheckboxDefaults.colors(checkedColor = BooxColors.Navy)
+                )
+                Text(
+                    text = if (lang == AppLanguage.AR) "المسح التلقائي بالشخبطة المتعرجة فوق الخط" else "Scribble-to-erase zigzag gesture",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = if (lang == AppLanguage.AR) "وظيفة زر الممحاة الجانبي للقلم" else "Stylus Side/Eraser Button Action",
+                fontSize = 13.sp,
+                color = BooxColors.SlateDark
+            )
+            Spacer(Modifier.height(4.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                com.qalam.booxplanner.model.EraserButtonAction.entries.forEach { action ->
+                    val label = when (action) {
+                        com.qalam.booxplanner.model.EraserButtonAction.REGULAR -> if (lang == AppLanguage.AR) "ممحاة عادية" else "Regular Eraser"
+                        com.qalam.booxplanner.model.EraserButtonAction.STROKE -> if (lang == AppLanguage.AR) "مسح الخط كامل" else "Stroke Eraser"
+                        com.qalam.booxplanner.model.EraserButtonAction.SELECTION -> if (lang == AppLanguage.AR) "لاوسو تحديد" else "Lasso Select"
+                        com.qalam.booxplanner.model.EraserButtonAction.HIGHLIGHTER -> if (lang == AppLanguage.AR) "تظليل" else "Highlighter"
+                    }
+                    BooxChip(
+                        label = label,
+                        selected = settings.eraserButtonAction == action,
+                        onClick = { onUpdateSettings(settings.copy(eraserButtonAction = action)) }
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = if (lang == AppLanguage.AR) "حساسية ضغط القلم" else "Pen Pressure Sensitivity",
+                fontSize = 13.sp,
+                color = BooxColors.SlateDark
+            )
+            Spacer(Modifier.height(4.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(
+                    0.7f to (if (lang == AppLanguage.AR) "خفيف (0.7×)" else "Light (0.7×)"),
+                    1.0f to (if (lang == AppLanguage.AR) "متوسط (1.0×)" else "Normal (1.0×)"),
+                    1.4f to (if (lang == AppLanguage.AR) "قوي (1.4×)" else "Firm (1.4×)")
+                ).forEach { (valF, label) ->
+                    BooxChip(
+                        label = label,
+                        selected = kotlin.math.abs(settings.pressureSensitivity - valF) < 0.05f,
+                        onClick = { onUpdateSettings(settings.copy(pressureSensitivity = valF)) }
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = if (lang == AppLanguage.AR) "تنسيق الوقت" else "Time Format",
+                fontSize = 13.sp,
+                color = BooxColors.SlateDark
+            )
+            Spacer(Modifier.height(4.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                BooxChip(
+                    label = if (lang == AppLanguage.AR) "12 ساعة (ص / م)" else "12-hour (AM/PM)",
+                    selected = settings.timeFormat == com.qalam.booxplanner.model.TimeFormatMode.HOUR_12,
+                    onClick = { onUpdateSettings(settings.copy(timeFormat = com.qalam.booxplanner.model.TimeFormatMode.HOUR_12)) }
+                )
+                BooxChip(
+                    label = if (lang == AppLanguage.AR) "24 ساعة" else "24-hour",
+                    selected = settings.timeFormat == com.qalam.booxplanner.model.TimeFormatMode.HOUR_24,
+                    onClick = { onUpdateSettings(settings.copy(timeFormat = com.qalam.booxplanner.model.TimeFormatMode.HOUR_24)) }
+                )
+            }
         }
 
         // 5. Gemini AI Settings (Local API Key + Model)
@@ -338,6 +426,18 @@ fun SettingsScreen(
                     BooxOutlinedButton(
                         text = if (lang == AppLanguage.AR) "تحديث" else "Refresh",
                         onClick = onRefreshDeviceCalendars
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = settings.showDeviceCalendarEvents,
+                        onCheckedChange = { onUpdateSettings(settings.copy(showDeviceCalendarEvents = it)) },
+                        colors = CheckboxDefaults.colors(checkedColor = BooxColors.Navy)
+                    )
+                    Text(
+                        text = if (lang == AppLanguage.AR) "قراءة وعرض مواعيد Outlook و Google وتقويم الجهاز" else "Read & show Outlook / Google / device calendar events",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
 

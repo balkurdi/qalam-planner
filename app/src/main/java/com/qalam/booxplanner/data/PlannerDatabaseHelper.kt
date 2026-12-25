@@ -91,10 +91,59 @@ class PlannerDatabaseHelper(context: Context) :
             """.trimIndent()
         )
         db.execSQL("CREATE INDEX idx_meetings_date ON meetings(date_iso)")
+        createV2Tables(db)
+    }
+
+    private fun createV2Tables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS note_links (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_date_iso TEXT NOT NULL,
+                target_date_iso TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_links_source ON note_links(source_date_iso)")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS person_profiles (
+                name TEXT PRIMARY KEY,
+                role TEXT NOT NULL DEFAULT '',
+                notes TEXT NOT NULL DEFAULT '',
+                follow_ups_json TEXT NOT NULL DEFAULT '[]',
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS task_boxes (
+                id TEXT PRIMARY KEY,
+                date_iso TEXT NOT NULL,
+                x REAL NOT NULL,
+                y REAL NOT NULL,
+                checked INTEGER NOT NULL DEFAULT 0,
+                moved INTEGER NOT NULL DEFAULT 0,
+                priority INTEGER NOT NULL DEFAULT 0,
+                due_iso TEXT NOT NULL DEFAULT '',
+                is_sub INTEGER NOT NULL DEFAULT 0,
+                label TEXT NOT NULL DEFAULT '',
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_task_boxes_date ON task_boxes(date_iso)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Future migrations go here
+        if (oldVersion < 2) {
+            createV2Tables(db)
+        }
     }
 
     // --- Handwriting Pages ---
@@ -525,9 +574,182 @@ class PlannerDatabaseHelper(context: Context) :
         return map
     }
 
+    // --- Linked Notes (v2) ---
+
+    fun getLinksForDate(dateIso: String): List<com.qalam.booxplanner.model.NoteLink> {
+        val list = mutableListOf<com.qalam.booxplanner.model.NoteLink>()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, source_date_iso, target_date_iso, note, created_at
+            FROM note_links
+            WHERE source_date_iso = ? OR target_date_iso = ?
+            ORDER BY created_at DESC
+            """.trimIndent(),
+            arrayOf(dateIso, dateIso)
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    com.qalam.booxplanner.model.NoteLink(
+                        id = c.getLong(0),
+                        sourceDateIso = c.getString(1),
+                        targetDateIso = c.getString(2),
+                        note = c.getString(3),
+                        createdAt = c.getLong(4)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun addNoteLink(sourceDateIso: String, targetDateIso: String, note: String = "") {
+        if (sourceDateIso == targetDateIso) return
+        val cv = ContentValues().apply {
+            put("source_date_iso", sourceDateIso)
+            put("target_date_iso", targetDateIso)
+            put("note", note.trim())
+            put("created_at", System.currentTimeMillis())
+        }
+        writableDatabase.insert("note_links", null, cv)
+    }
+
+    fun deleteNoteLink(id: Long) {
+        writableDatabase.delete("note_links", "id = ?", arrayOf(id.toString()))
+    }
+
+    // --- People & Follow-ups (v2) ---
+
+    fun getAllPeople(): List<com.qalam.booxplanner.model.PersonProfile> {
+        val list = mutableListOf<com.qalam.booxplanner.model.PersonProfile>()
+        readableDatabase.rawQuery(
+            "SELECT name, role, notes, follow_ups_json, updated_at FROM person_profiles ORDER BY name COLLATE NOCASE ASC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    com.qalam.booxplanner.model.PersonProfile(
+                        name = c.getString(0),
+                        role = c.getString(1),
+                        notes = c.getString(2),
+                        followUps = deserializeStringList(c.getString(3)),
+                        updatedAt = c.getLong(4)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun upsertPerson(person: com.qalam.booxplanner.model.PersonProfile) {
+        val cleanName = person.name.trim()
+        if (cleanName.isEmpty()) return
+        val cv = ContentValues().apply {
+            put("name", cleanName)
+            put("role", person.role.trim())
+            put("notes", person.notes)
+            put("follow_ups_json", serializeStringList(person.followUps))
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.insertWithOnConflict(
+            "person_profiles",
+            null,
+            cv,
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    fun deletePerson(name: String) {
+        writableDatabase.delete("person_profiles", "name = ?", arrayOf(name))
+    }
+
+    // --- Task Checkboxes inside Page (v2, compatible with DayNotes `boxes`) ---
+
+    fun getTaskBoxesForDate(dateIso: String): List<com.qalam.booxplanner.model.TaskCheckbox> {
+        val list = mutableListOf<com.qalam.booxplanner.model.TaskCheckbox>()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, date_iso, x, y, checked, moved, priority, due_iso, is_sub, label
+            FROM task_boxes
+            WHERE date_iso = ?
+            ORDER BY y ASC, x ASC
+            """.trimIndent(),
+            arrayOf(dateIso)
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    com.qalam.booxplanner.model.TaskCheckbox(
+                        id = c.getString(0),
+                        dateIso = c.getString(1),
+                        x = c.getFloat(2),
+                        y = c.getFloat(3),
+                        checked = c.getInt(4) == 1,
+                        moved = c.getInt(5) == 1,
+                        priority = c.getInt(6),
+                        dueDateIso = c.getString(7),
+                        isSubtask = c.getInt(8) == 1,
+                        label = c.getString(9)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun getAllOpenTaskBoxesBefore(dateIso: String): List<com.qalam.booxplanner.model.TaskCheckbox> {
+        val list = mutableListOf<com.qalam.booxplanner.model.TaskCheckbox>()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, date_iso, x, y, checked, moved, priority, due_iso, is_sub, label
+            FROM task_boxes
+            WHERE date_iso < ? AND checked = 0 AND moved = 0
+            ORDER BY date_iso DESC, y ASC
+            """.trimIndent(),
+            arrayOf(dateIso)
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    com.qalam.booxplanner.model.TaskCheckbox(
+                        id = c.getString(0),
+                        dateIso = c.getString(1),
+                        x = c.getFloat(2),
+                        y = c.getFloat(3),
+                        checked = false,
+                        moved = false,
+                        priority = c.getInt(6),
+                        dueDateIso = c.getString(7),
+                        isSubtask = c.getInt(8) == 1,
+                        label = c.getString(9)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun upsertTaskBox(box: com.qalam.booxplanner.model.TaskCheckbox) {
+        val cv = ContentValues().apply {
+            put("id", box.id)
+            put("date_iso", box.dateIso)
+            put("x", box.x)
+            put("y", box.y)
+            put("checked", if (box.checked) 1 else 0)
+            put("moved", if (box.moved) 1 else 0)
+            put("priority", box.priority)
+            put("due_iso", box.dueDateIso)
+            put("is_sub", if (box.isSubtask) 1 else 0)
+            put("label", box.label)
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.insertWithOnConflict("task_boxes", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun deleteTaskBox(id: String) {
+        writableDatabase.delete("task_boxes", "id = ?", arrayOf(id))
+    }
+
     companion object {
         private const val DB_NAME = "qalam_planner.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
 
         private fun serializeStringList(list: List<String>): String {
             val arr = JSONArray()

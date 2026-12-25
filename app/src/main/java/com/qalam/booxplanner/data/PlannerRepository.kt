@@ -116,4 +116,34 @@ class PlannerRepository(context: Context) {
 
     fun saveDailyNoteWithExactTimestampSync(dateIso: String, text: String, updatedAtMs: Long) =
         db.saveDailyNoteWithExactTimestamp(dateIso, text, updatedAtMs)
+
+    suspend fun getLinksForDate(dateIso: String): List<com.qalam.booxplanner.model.NoteLink> =
+        withContext(Dispatchers.IO) { db.getLinksForDate(dateIso) }
+
+    suspend fun addNoteLink(sourceDateIso: String, targetDateIso: String, note: String = "") =
+        withContext(Dispatchers.IO) { db.addNoteLink(sourceDateIso, targetDateIso, note) }
+
+    suspend fun deleteNoteLink(id: Long) =
+        withContext(Dispatchers.IO) { db.deleteNoteLink(id) }
+
+    suspend fun getAllPeople(): List<com.qalam.booxplanner.model.PersonProfile> =
+        withContext(Dispatchers.IO) { db.getAllPeople() }
+
+    suspend fun upsertPerson(person: com.qalam.booxplanner.model.PersonProfile) =
+        withContext(Dispatchers.IO) { db.upsertPerson(person) }
+
+    suspend fun deletePerson(name: String) =
+        withContext(Dispatchers.IO) { db.deletePerson(name) }
+
+    suspend fun getTaskBoxesForDate(dateIso: String): List<com.qalam.booxplanner.model.TaskCheckbox> =
+        withContext(Dispatchers.IO) { db.getTaskBoxesForDate(dateIso) }
+
+    suspend fun getAllOpenTaskBoxesBefore(dateIso: String): List<com.qalam.booxplanner.model.TaskCheckbox> =
+        withContext(Dispatchers.IO) { db.getAllOpenTaskBoxesBefore(dateIso) }
+
+    suspend fun upsertTaskBox(box: com.qalam.booxplanner.model.TaskCheckbox) =
+        withContext(Dispatchers.IO) { db.upsertTaskBox(box) }
+
+    suspend fun deleteTaskBox(id: String) =
+        withContext(Dispatchers.IO) { db.deleteTaskBox(id) }
 }
