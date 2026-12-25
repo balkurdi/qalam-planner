@@ -4,24 +4,60 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Stylized Arabic Qalam Calligraphy Nib & Notebook Lines -->
+    <!-- Modern rounded white planner card (strictly inside 66x66 safe zone) -->
     <path
-        android:fillColor="#00000000"
-        android:pathData="M28,36h52M28,50h52M28,64h52M28,78h52"
-        android:strokeWidth="2"
-        android:strokeColor="#5C6B7A" />
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M72,24v60"
-        android:strokeWidth="2.5"
-        android:strokeColor="#B71C1C" />
-    <path
-        android:fillColor="#111111"
-        android:pathData="M72,26 L82,36 L44,74 L30,78 L34,64 Z" />
+        android:fillColor="#18000000"
+        android:pathData="M34,30 h36 a8,8 0 0 1 8,8 v38 a8,8 0 0 1 -8,8 h-36 a8,8 0 0 1 -8,-8 v-38 a8,8 0 0 1 8,-8 z" />
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M43,65 L35,73 L39,61 Z" />
+        android:pathData="M34,27 h36 a8,8 0 0 1 8,8 v38 a8,8 0 0 1 -8,8 h-36 a8,8 0 0 1 -8,-8 v-38 a8,8 0 0 1 8,-8 z" />
+
+    <!-- Subtle folded header accent band (calendar / planner identity) -->
     <path
-        android:fillColor="#B71C1C"
-        android:pathData="M67,31 L77,41 L73,45 L63,35 Z" />
+        android:fillColor="#DBEAFE"
+        android:pathData="M34,27 h36 a8,8 0 0 1 8,8 v5 h-52 v-5 a8,8 0 0 1 8,-8 z" />
+
+    <!-- Two minimalist calendar binding rings -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M42,24 h4 a2,2 0 0 1 2,2 v5 a2,2 0 0 1 -2,2 h-4 a2,2 0 0 1 -2,-2 v-5 a2,2 0 0 1 2,-2 z" />
+    <path
+        android:fillColor="#1E3A8A"
+        android:pathData="M43,25 h2 a1,1 0 0 1 1,1 v5 a1,1 0 0 1 -1,1 h-2 a1,1 0 0 1 -1,-1 v-5 a1,1 0 0 1 1,-1 z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M62,24 h4 a2,2 0 0 1 2,2 v5 a2,2 0 0 1 -2,2 h-4 a2,2 0 0 1 -2,-2 v-5 a2,2 0 0 1 2,-2 z" />
+    <path
+        android:fillColor="#1E3A8A"
+        android:pathData="M63,25 h2 a1,1 0 0 1 1,1 v5 a1,1 0 0 1 -1,1 h-2 a1,1 0 0 1 -1,-1 v-5 a1,1 0 0 1 1,-1 z" />
+
+    <!-- Minimal crisp notebook lines -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#CBD5E1"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:pathData="M35,49 h20 M35,58 h14 M35,67 h24" />
+
+    <!-- Sleek modern Arabic Qalam / fountain pen overlaid diagonally -->
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M73.5,35.5 L81.5,43.5 L57.5,67.5 L44.5,71.5 L48.5,58.5 Z" />
+    <!-- Refined crimson accent collar band on the pen -->
+    <path
+        android:fillColor="#DC2626"
+        android:pathData="M68.5,40.5 L76.5,48.5 L72.5,52.5 L64.5,44.5 Z" />
+    <!-- Crisp white fountain nib highlight & breather hole -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M50.5,60.5 L56.5,66.5 L47.5,68.5 Z" />
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M52.5,63.5 m-1.4,0 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#0F172A"
+        android:strokeWidth="1.2"
+        android:strokeLineCap="round"
+        android:pathData="M52.5,63.5 L46.5,69.5" />
 </vector>
