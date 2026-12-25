@@ -1,0 +1,6 @@
+-keep class com.qalam.booxplanner.model.** { *; }
+-keep class com.qalam.booxplanner.ai.** { *; }
+-keep class com.onyx.android.sdk.** { *; }
+-dontwarn com.onyx.android.sdk.**
+-dontwarn okhttp3.**
+-dontwarn okio.**
