@@ -27,6 +27,7 @@ import com.qalam.booxplanner.model.InkStroke
 import com.qalam.booxplanner.model.PaperTemplate
 import com.qalam.booxplanner.model.PenTool
 import com.qalam.booxplanner.model.StrokePoint
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
@@ -43,6 +44,8 @@ import kotlin.math.sin
  *   hole-punching, horizontal/vertical template lines leaking outside bounds, or screen jitter.
  * - `loadPage()` ONLY resets strokes when `pageKey` actually changes — never wipes mid-stroke
  *   handwriting or flashes the screen when debounced saves trigger Compose recomposition.
+ * - Smooth vertical viewport scrolling (`scrollOffsetY`) with two-finger drag up/down (works even
+ *   with Stylus-Only palm rejection enabled!) so long DayNotes pages and tall notes pan seamlessly.
  * - Kaleido-3-safe crisp monochrome `STROKE_STYLE_PENCIL` + `UpdateMode.REGAL` default (no green
  *   `GU_FAST` dithering tint!).
  * - Suppresses focus highlights and hover pointer ripples (no frozen transparent circle on screen).
@@ -64,20 +67,29 @@ class BooxInkView @JvmOverloads constructor(
     private var isRtlLayout: Boolean = false
     private var stylusOnly: Boolean = false
 
-    // Backing offscreen bitmaps
+    // Backing offscreen bitmaps (viewport-sized for fast E-Ink rendering & zero OOM on tall pages)
     private var templateBitmap: Bitmap? = null
     private var templateCanvas: Canvas? = null
     private var inkBitmap: Bitmap? = null
     private var inkCanvas: Canvas? = null
     private var isViewReady = false
 
-    // Strokes, cached bounding boxes (1:1 with strokes), & Undo/Redo stacks
+    // Virtual vertical scroll state (docY = screenY + scrollOffsetY)
+    @Volatile
+    private var scrollOffsetY: Float = 0f
+    private var isTwoFingerScrolling: Boolean = false
+    private var twoFingerLastMidY: Float = 0f
+    private var lastScrollRedrawMs: Long = 0L
+    private var isWaitingForSecondFinger: Boolean = false
+    private var waitingFingerWasLikelyPalm: Boolean = false
+
+    // Strokes, cached bounding boxes (1:1 with strokes, in document coordinates), & Undo/Redo stacks
     private val strokes = mutableListOf<InkStroke>()
     private val strokeBounds = mutableListOf<StrokeEraserEngine.BoundsBox?>()
     private val undoStack = ArrayDeque<List<InkStroke>>()
     private val redoStack = ArrayDeque<List<InkStroke>>()
 
-    // Active fallback touch state (finger / non-BOOX devices)
+    // Active fallback touch state (finger / non-BOOX devices, stored in document coordinates)
     private var isDrawing = false
     private var effectiveTool: PenTool = PenTool.PEN
     private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
@@ -88,7 +100,7 @@ class BooxInkView @JvmOverloads constructor(
     private var lastMidY = 0f
     private var smoothedPressure = 0.5f
 
-    // Fallback software Selection Lasso state (non-BOOX devices only)
+    // Fallback software Selection Lasso state (non-BOOX devices only, document coordinates)
     private val fallbackLassoPoints = ArrayList<Pair<Float, Float>>(128)
     private val fallbackLassoPath = Path()
     private var isFallbackLassoActive = false
@@ -107,13 +119,13 @@ class BooxInkView @JvmOverloads constructor(
     private val rawStrokeBuffer = ArrayList<StrokePoint>(256)
     private val lastAppliedLimitRect = Rect()
 
-    // Thread-safe raw Lasso buffer (used while Onyx hardware renders STROKE_STYLE_DASH at ~15ms)
+    // Thread-safe raw Lasso buffer (document coordinates)
     private val rawLassoLock = Any()
     private val rawLassoPoints = ArrayList<Pair<Float, Float>>(256)
     @Volatile
     private var isRawLassoActive = false
 
-    // Coalesced high-speed Regular/Stroke Eraser batching (zero full-page redraws!)
+    // Coalesced high-speed Regular/Stroke Eraser batching (document coordinates)
     private val eraseQueueLock = Any()
     private val pendingEraseSamples = ArrayList<Pair<Float, Float>>(64)
     private var eraseFlushScheduled = false
@@ -145,6 +157,14 @@ class BooxInkView @JvmOverloads constructor(
         color = 0xFFB71C1C.toInt()
         strokeWidth = 2.2f * density
         pathEffect = DashPathEffect(floatArrayOf(8f * density, 6f * density), 0f)
+    }
+    private val scrollTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = 0xFFD0D7DE.toInt()
+    }
+    private val scrollThumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = 0xFF2D3A46.toInt()
     }
     private val tempSegmentPath = Path()
     private val qalamRibbonPath = Path()
@@ -230,7 +250,9 @@ class BooxInkView @JvmOverloads constructor(
     fun setStylusOnly(enabled: Boolean) {
         if (stylusOnly != enabled) {
             stylusOnly = enabled
-            runCatching { touchHelper?.enableFingerTouch(!enabled) }
+            // Keep capacitive touch enabled so 2-finger vertical scrolling always works;
+            // single-finger & palm strokes are rejected in onTouchEvent when stylusOnly is true.
+            runCatching { touchHelper?.enableFingerTouch(true) }
         }
     }
 
@@ -284,6 +306,7 @@ class BooxInkView @JvmOverloads constructor(
         }
         if (!isSyncPull) {
             flushPendingSave()
+            scrollOffsetY = 0f
         }
         lastSyncReloadToken = syncReloadToken
         currentPageKey = pageKey
@@ -291,6 +314,7 @@ class BooxInkView @JvmOverloads constructor(
         strokes.clear()
         strokes.addAll(loadedStrokes)
         rebuildStrokeBounds()
+        scrollOffsetY = scrollOffsetY.coerceIn(0f, computeMaxScrollY())
         undoStack.clear()
         redoStack.clear()
         hasUnsavedChanges = false
@@ -302,6 +326,27 @@ class BooxInkView @JvmOverloads constructor(
 
     fun getStrokesSnapshot(): List<InkStroke> = strokes.toList()
 
+    private fun computeContentBottomPx(): Float {
+        var bottom = 0f
+        for (b in strokeBounds) {
+            if (b != null && b.maxY > bottom) bottom = b.maxY
+        }
+        return bottom
+    }
+
+    private fun computeDocumentHeightPx(): Float {
+        val viewH = height.toFloat().coerceAtLeast(1f)
+        val contentH = computeContentBottomPx() + viewH * 0.75f
+        val minScrollableH = viewH * 1.85f
+        val currentWindowH = scrollOffsetY + viewH * 1.15f
+        return max(viewH, max(minScrollableH, max(contentH, currentWindowH))).coerceAtMost(viewH * 14f)
+    }
+
+    private fun computeMaxScrollY(): Float {
+        val viewH = height.toFloat().coerceAtLeast(1f)
+        return max(0f, computeDocumentHeightPx() - viewH)
+    }
+
     fun undo() {
         if (undoStack.isEmpty()) return
         redoStack.addLast(strokes.toList())
@@ -310,6 +355,8 @@ class BooxInkView @JvmOverloads constructor(
         strokes.clear()
         strokes.addAll(prev)
         rebuildStrokeBounds()
+        scrollOffsetY = scrollOffsetY.coerceIn(0f, computeMaxScrollY())
+        redrawTemplateBitmap()
         redrawAllInkToBitmap()
         renderFullViewAndResumeRaw(qualityRefresh = true)
         markDirtyAndScheduleSave()
@@ -324,6 +371,8 @@ class BooxInkView @JvmOverloads constructor(
         strokes.clear()
         strokes.addAll(next)
         rebuildStrokeBounds()
+        scrollOffsetY = scrollOffsetY.coerceIn(0f, computeMaxScrollY())
+        redrawTemplateBitmap()
         redrawAllInkToBitmap()
         renderFullViewAndResumeRaw(qualityRefresh = true)
         markDirtyAndScheduleSave()
@@ -335,6 +384,8 @@ class BooxInkView @JvmOverloads constructor(
         pushUndoSnapshot()
         strokes.clear()
         strokeBounds.clear()
+        scrollOffsetY = 0f
+        redrawTemplateBitmap()
         redrawAllInkToBitmap()
         renderFullViewAndResumeRaw(qualityRefresh = true)
         markDirtyAndScheduleSave()
@@ -372,6 +423,7 @@ class BooxInkView @JvmOverloads constructor(
         super.onSizeChanged(w, h, oldw, oldh)
         if (w > 0 && h > 0) {
             isViewReady = true
+            scrollOffsetY = scrollOffsetY.coerceIn(0f, computeMaxScrollY())
             ensureBitmaps(w, h)
             invalidate()
             post { initOnyxRawDrawingIfSupported() }
@@ -408,11 +460,52 @@ class BooxInkView @JvmOverloads constructor(
             canvas.drawBitmap(ink, 0f, 0f, null)
         }
         if (isDrawing && effectiveTool == PenTool.HIGHLIGHTER && !activeHighlighterPath.isEmpty) {
+            canvas.save()
+            canvas.translate(0f, -scrollOffsetY)
             canvas.drawPath(activeHighlighterPath, highlighterPaint)
+            canvas.restore()
         }
         if (isFallbackLassoActive && !fallbackLassoPath.isEmpty) {
+            canvas.save()
+            canvas.translate(0f, -scrollOffsetY)
             canvas.drawPath(fallbackLassoPath, lassoPaint)
+            canvas.restore()
         }
+        drawVerticalScrollbarIndicator(canvas)
+    }
+
+    private fun drawVerticalScrollbarIndicator(canvas: Canvas) {
+        if (width <= 0 || height <= 0) return
+        val docH = computeDocumentHeightPx()
+        val maxScroll = max(0f, docH - height.toFloat())
+        val hasContentBelowOrScrolled = computeContentBottomPx() > height * 0.92f || scrollOffsetY > 4f || isTwoFingerScrolling
+        if (maxScroll <= 24f || !hasContentBelowOrScrolled) return
+
+        val marginV = 12f * density
+        val trackH = (height - marginV * 2f).coerceAtLeast(40f * density)
+        val thumbW = if (isTwoFingerScrolling) 6f * density else 4f * density
+        val edgeInset = 4f * density
+        val leftX = if (isRtlLayout) edgeInset else (width - edgeInset - thumbW)
+        val rightX = leftX + thumbW
+        val radius = thumbW * 0.5f
+
+        // Subtle vertical track
+        canvas.drawRoundRect(
+            leftX + thumbW * 0.25f,
+            marginV,
+            rightX - thumbW * 0.25f,
+            marginV + trackH,
+            radius,
+            radius,
+            scrollTrackPaint
+        )
+
+        val visibleFraction = (height.toFloat() / docH).coerceIn(0.08f, 0.88f)
+        val thumbH = (trackH * visibleFraction).coerceAtLeast(28f * density)
+        val scrollFraction = (scrollOffsetY / maxScroll).coerceIn(0f, 1f)
+        val thumbTop = marginV + (trackH - thumbH) * scrollFraction
+        scrollThumbPaint.color = if (isTwoFingerScrolling) Color.BLACK else 0xFF2D3A46.toInt()
+        canvas.drawRoundRect(leftX, thumbTop, rightX, thumbTop + thumbH, radius, radius, scrollThumbPaint)
     }
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
@@ -486,7 +579,7 @@ class BooxInkView @JvmOverloads constructor(
             lastAppliedScreenLoc[1] = loc[1]
             helper.setLimitRect(limit, emptyList())
             helper.enableSideBtnErase(true)
-            helper.enableFingerTouch(!stylusOnly)
+            helper.enableFingerTouch(true)
             helper.setFilterRepeatMovePoint(true)
             @Suppress("DEPRECATION")
             helper.setPenUpRefreshEnabled(false)
@@ -568,13 +661,13 @@ class BooxInkView @JvmOverloads constructor(
                     }
                 }
             }
-            helper.enableFingerTouch(!stylusOnly)
+            helper.enableFingerTouch(true)
         }
     }
 
     private fun syncOnyxRawDrawingState() {
         val helper = touchHelper ?: return
-        val shouldEnable = isOnyxRawActive && isViewReady && hasWindowFocusState && !isOverlayPaused && !isImeVisible
+        val shouldEnable = isOnyxRawActive && isViewReady && hasWindowFocusState && !isOverlayPaused && !isImeVisible && !isTwoFingerScrolling
         runCatching {
             if (shouldEnable) {
                 val limit = computeCurrentLimitRect()
@@ -607,7 +700,7 @@ class BooxInkView @JvmOverloads constructor(
         if (qualityRefresh) {
             BooxEpdHelper.refreshQuality(this)
         }
-        if (isOnyxRawActive && isViewReady && hasWindowFocusState && !isOverlayPaused && !isImeVisible) {
+        if (isOnyxRawActive && isViewReady && hasWindowFocusState && !isOverlayPaused && !isImeVisible && !isTwoFingerScrolling) {
             mainHandler.postDelayed({ syncOnyxRawDrawingState() }, 30L)
         }
     }
@@ -621,7 +714,7 @@ class BooxInkView @JvmOverloads constructor(
             invalidate()
             BooxEpdHelper.refreshQuality(this)
         }
-        if (isOnyxRawActive && isViewReady && hasWindowFocusState && !isOverlayPaused && !isImeVisible) {
+        if (isOnyxRawActive && isViewReady && hasWindowFocusState && !isOverlayPaused && !isImeVisible && !isTwoFingerScrolling) {
             mainHandler.postDelayed({ syncOnyxRawDrawingState() }, 25L)
         }
     }
@@ -640,50 +733,57 @@ class BooxInkView @JvmOverloads constructor(
 
     private val onyxRawCallback = object : RawInputCallback() {
         override fun onBeginRawDrawing(b: Boolean, touchPoint: TouchPoint?) {
+            if (isTwoFingerScrolling) return
             lastStylusActivityMs = System.currentTimeMillis()
             isRawPenDown = true
             rawStrokeBuffer.clear()
+            val sy = scrollOffsetY
             if (activeTool == PenTool.ERASER) {
                 if (activeEraserMode == EraserMode.SELECTION) {
                     isRawLassoActive = true
                     synchronized(rawLassoLock) {
                         rawLassoPoints.clear()
-                        touchPoint?.let { rawLassoPoints.add(it.x to it.y) }
+                        touchPoint?.let { rawLassoPoints.add(it.x to (it.y + sy)) }
                     }
                 } else {
                     mainHandler.post { beginRubEraseGesture(isTailButton = false) }
-                    touchPoint?.let { enqueueEraseSample(it.x, it.y) }
+                    touchPoint?.let { enqueueEraseSample(it.x, it.y + sy) }
                 }
                 return
             }
-            touchPoint?.let { rawStrokeBuffer.add(toStrokePoint(it)) }
+            touchPoint?.let { rawStrokeBuffer.add(toStrokePoint(it, sy)) }
         }
 
         override fun onRawDrawingTouchPointMoveReceived(touchPoint: TouchPoint?) {
+            if (isTwoFingerScrolling) return
             lastStylusActivityMs = System.currentTimeMillis()
             touchPoint ?: return
+            val sy = scrollOffsetY
             if (activeTool == PenTool.ERASER) {
                 if (activeEraserMode == EraserMode.SELECTION) {
                     if (isRawLassoActive) {
+                        val dy = touchPoint.y + sy
                         synchronized(rawLassoLock) {
                             val prev = rawLassoPoints.lastOrNull()
-                            if (prev == null || hypot(touchPoint.x - prev.first, touchPoint.y - prev.second) >= 5f) {
-                                rawLassoPoints.add(touchPoint.x to touchPoint.y)
+                            if (prev == null || hypot(touchPoint.x - prev.first, dy - prev.second) >= 5f) {
+                                rawLassoPoints.add(touchPoint.x to dy)
                             }
                         }
                     }
                 } else {
-                    enqueueEraseSample(touchPoint.x, touchPoint.y)
+                    enqueueEraseSample(touchPoint.x, touchPoint.y + sy)
                 }
                 return
             }
-            rawStrokeBuffer.add(toStrokePoint(touchPoint))
+            rawStrokeBuffer.add(toStrokePoint(touchPoint, sy))
         }
 
         override fun onRawDrawingTouchPointListReceived(plist: TouchPointList?) {
+            if (isTwoFingerScrolling) return
             lastStylusActivityMs = System.currentTimeMillis()
             val pts = plist?.points ?: return
             if (pts.isEmpty()) return
+            val sy = scrollOffsetY
 
             if (activeTool == PenTool.ERASER) {
                 if (activeEraserMode == EraserMode.SELECTION) {
@@ -693,21 +793,22 @@ class BooxInkView @JvmOverloads constructor(
                             var lastPx = Float.NaN
                             var lastPy = Float.NaN
                             for (p in pts) {
-                                if (lastPx.isNaN() || hypot(p.x - lastPx, p.y - lastPy) >= 4f) {
-                                    rawLassoPoints.add(p.x to p.y)
+                                val dy = p.y + sy
+                                if (lastPx.isNaN() || hypot(p.x - lastPx, dy - lastPy) >= 4f) {
+                                    rawLassoPoints.add(p.x to dy)
                                     lastPx = p.x
-                                    lastPy = p.y
+                                    lastPy = dy
                                 }
                             }
                         }
                     }
                 } else {
-                    for (p in pts) enqueueEraseSample(p.x, p.y)
+                    for (p in pts) enqueueEraseSample(p.x, p.y + sy)
                 }
                 return
             }
 
-            val captured = pts.map { toStrokePoint(it) }
+            val captured = pts.map { toStrokePoint(it, sy) }
             val toolSnap = activeTool
             val colorSnap = activeColorInt
             val widthSnap = activeWidthDp
@@ -723,7 +824,7 @@ class BooxInkView @JvmOverloads constructor(
                 )
                 strokes.add(stroke)
                 strokeBounds.add(StrokeEraserEngine.computeStrokeBounds(stroke, density))
-                inkCanvas?.let { drawFullStroke(it, stroke) }
+                drawStrokeToViewportInkCanvas(stroke)
                 markDirtyAndScheduleSave()
                 notifyToolbarState()
             }
@@ -732,18 +833,19 @@ class BooxInkView @JvmOverloads constructor(
         override fun onEndRawDrawing(b: Boolean, touchPoint: TouchPoint?) {
             lastStylusActivityMs = System.currentTimeMillis()
             isRawPenDown = false
+            val sy = scrollOffsetY
             if (activeTool == PenTool.ERASER) {
                 if (activeEraserMode == EraserMode.SELECTION) {
                     isRawLassoActive = false
                     val poly = synchronized(rawLassoLock) {
-                        touchPoint?.let { rawLassoPoints.add(it.x to it.y) }
+                        touchPoint?.let { rawLassoPoints.add(it.x to (it.y + sy)) }
                         val copy = rawLassoPoints.toList()
                         rawLassoPoints.clear()
                         copy
                     }
                     mainHandler.post { finishRawSelectionLasso(poly) }
                 } else {
-                    touchPoint?.let { enqueueEraseSample(it.x, it.y) }
+                    touchPoint?.let { enqueueEraseSample(it.x, it.y + sy) }
                     mainHandler.post { finishRubEraseGesture() }
                 }
                 return
@@ -769,7 +871,7 @@ class BooxInkView @JvmOverloads constructor(
                         )
                         strokes.add(stroke)
                         strokeBounds.add(StrokeEraserEngine.computeStrokeBounds(stroke, density))
-                        inkCanvas?.let { drawFullStroke(it, stroke) }
+                        drawStrokeToViewportInkCanvas(stroke)
                         markDirtyAndScheduleSave()
                         notifyToolbarState()
                     }
@@ -781,35 +883,40 @@ class BooxInkView @JvmOverloads constructor(
 
         // Wacom Tail / Side-Button Hardware Eraser callbacks
         override fun onBeginRawErasing(b: Boolean, touchPoint: TouchPoint?) {
+            if (isTwoFingerScrolling) return
             lastStylusActivityMs = System.currentTimeMillis()
             isRawPenDown = true
+            val sy = scrollOffsetY
             mainHandler.post { beginRubEraseGesture(isTailButton = true) }
-            touchPoint?.let { enqueueEraseSample(it.x, it.y) }
+            touchPoint?.let { enqueueEraseSample(it.x, it.y + sy) }
         }
 
         override fun onRawErasingTouchPointMoveReceived(touchPoint: TouchPoint?) {
+            if (isTwoFingerScrolling) return
             lastStylusActivityMs = System.currentTimeMillis()
             touchPoint ?: return
-            enqueueEraseSample(touchPoint.x, touchPoint.y)
+            enqueueEraseSample(touchPoint.x, touchPoint.y + scrollOffsetY)
         }
 
         override fun onRawErasingTouchPointListReceived(plist: TouchPointList?) {
+            if (isTwoFingerScrolling) return
             lastStylusActivityMs = System.currentTimeMillis()
             val pts = plist?.points ?: return
-            for (p in pts) enqueueEraseSample(p.x, p.y)
+            val sy = scrollOffsetY
+            for (p in pts) enqueueEraseSample(p.x, p.y + sy)
         }
 
         override fun onEndRawErasing(b: Boolean, touchPoint: TouchPoint?) {
             lastStylusActivityMs = System.currentTimeMillis()
             isRawPenDown = false
-            touchPoint?.let { enqueueEraseSample(it.x, it.y) }
+            touchPoint?.let { enqueueEraseSample(it.x, it.y + scrollOffsetY) }
             mainHandler.post { finishRubEraseGesture() }
         }
 
         override fun onPenUpRefresh(refreshRect: RectF?) {
             mainHandler.post {
-                // CRITICAL: NEVER invalidate while user is actively writing a new stroke (prevents gaps!)
-                if (!isViewReady || isRawPenDown || isDrawing || isFallbackLassoActive || isRawLassoActive) return@post
+                // CRITICAL: NEVER invalidate while user is actively writing or scrolling (prevents gaps!)
+                if (!isViewReady || isRawPenDown || isDrawing || isFallbackLassoActive || isRawLassoActive || isTwoFingerScrolling) return@post
                 if (refreshRect != null && !refreshRect.isEmpty && width > 0 && height > 0) {
                     val pad = (16f * density).toInt()
                     val r = clampRectToView(
@@ -837,6 +944,7 @@ class BooxInkView @JvmOverloads constructor(
             renderFullViewAndResumeRaw(qualityRefresh = false)
             return
         }
+        val sy = scrollOffsetY
         var minX = Float.MAX_VALUE
         var minY = Float.MAX_VALUE
         var maxX = -Float.MAX_VALUE
@@ -850,9 +958,9 @@ class BooxInkView @JvmOverloads constructor(
         val trailPad = (16f * density).toInt()
         val clearRect = Rect(
             floor(minX).toInt() - trailPad,
-            floor(minY).toInt() - trailPad,
+            floor(minY - sy).toInt() - trailPad,
             ceil(maxX).toInt() + trailPad,
-            ceil(maxY).toInt() + trailPad
+            ceil(maxY - sy).toInt() + trailPad
         )
 
         if (poly.size >= 3) {
@@ -863,7 +971,7 @@ class BooxInkView @JvmOverloads constructor(
                 strokes.addAll(res.strokes)
                 rebuildStrokeBounds()
                 res.dirtyBounds?.let { b ->
-                    clearRect.union(boundsToRect(b, padPx = (14f * density).toInt()))
+                    clearRect.union(boundsToScreenRect(b, padPx = (14f * density).toInt()))
                 }
                 val safeRect = clampRectToView(clearRect)
                 if (!safeRect.isEmpty) {
@@ -950,7 +1058,7 @@ class BooxInkView @JvmOverloads constructor(
                 rebuildStrokeBounds()
 
                 res.dirtyBounds?.let { b ->
-                    val r = boundsToRect(b, padPx = (10f * density).toInt())
+                    val r = boundsToScreenRect(b, padPx = (10f * density).toInt())
                     batchDirtyRect = if (batchDirtyRect == null) Rect(r) else batchDirtyRect!!.apply { union(r) }
                     gestureEraseUnionRect = if (gestureEraseUnionRect == null) Rect(r) else gestureEraseUnionRect!!.apply { union(r) }
                 }
@@ -986,48 +1094,164 @@ class BooxInkView @JvmOverloads constructor(
         }
     }
 
-    private fun toStrokePoint(tp: TouchPoint): StrokePoint {
+    private fun toStrokePoint(tp: TouchPoint, scrollY: Float = scrollOffsetY): StrokePoint {
         val normP = if (tp.pressure > 1.0f) {
             (tp.pressure / maxOnyxPressure).coerceIn(0.05f, 1.0f)
         } else {
             tp.pressure.coerceIn(0.05f, 1.0f)
         }
-        return StrokePoint(x = tp.x, y = tp.y, pressure = normP, timestamp = tp.timestamp)
+        return StrokePoint(x = tp.x, y = tp.y + scrollY, pressure = normP, timestamp = tp.timestamp)
     }
 
-    // --- High-Speed Fallback Touch Handling (Finger & Non-BOOX Devices) ---
+    private fun drawStrokeToViewportInkCanvas(stroke: InkStroke) {
+        val c = inkCanvas ?: return
+        c.save()
+        c.translate(0f, -scrollOffsetY)
+        drawFullStroke(c, stroke)
+        c.restore()
+    }
+
+    // --- Two-Finger Vertical Page Scroll & High-Speed Fallback Touch Handling ---
+
+    private fun isStylusToolType(toolType: Int): Boolean =
+        toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
+
+    private fun countNonStylusPointers(event: MotionEvent): Int {
+        var count = 0
+        for (i in 0 until event.pointerCount) {
+            if (!isStylusToolType(event.getToolType(i))) count++
+        }
+        return count
+    }
+
+    private fun averageNonStylusY(event: MotionEvent): Float {
+        var sum = 0f
+        var count = 0
+        for (i in 0 until event.pointerCount) {
+            if (!isStylusToolType(event.getToolType(i))) {
+                sum += event.getY(i)
+                count++
+            }
+        }
+        return if (count > 0) sum / count else event.y
+    }
+
+    private fun cancelInProgressFallbackGesture() {
+        val hadDrawing = isDrawing || isFallbackLassoActive
+        isDrawing = false
+        isFallbackLassoActive = false
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        currentPoints.clear()
+        activeHighlighterPath.reset()
+        fallbackLassoPoints.clear()
+        fallbackLassoPath.reset()
+        pendingFallbackLassoRect = null
+        if (hadDrawing) {
+            redrawAllInkToBitmap()
+        }
+    }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val action = event.actionMasked
         val pointerIndex = event.actionIndex
         val toolType = event.getToolType(pointerIndex)
 
-        if (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER) {
+        if (isStylusToolType(toolType)) {
             lastStylusActivityMs = System.currentTimeMillis()
         }
 
-        // Smart palm rejection: silently ignore palms & touches while writing
-        if (action == MotionEvent.ACTION_DOWN) {
-            if (stylusOnly && toolType != MotionEvent.TOOL_TYPE_STYLUS && toolType != MotionEvent.TOOL_TYPE_ERASER) {
-                if (toolType == MotionEvent.TOOL_TYPE_FINGER) {
-                    val now = System.currentTimeMillis()
-                    val isLikelyPalm = event.pointerCount > 1 ||
-                        event.getTouchMajor(pointerIndex) > 34f * density ||
-                        event.getSize(pointerIndex) > 0.14f
-                    val recentlyUsedStylus = (now - lastStylusActivityMs) < 5000L
-                    if (!isLikelyPalm && !recentlyUsedStylus && (now - lastFingerHintMs) > 25_000L) {
-                        lastFingerHintMs = now
-                        onFingerRejectedHint?.invoke()
+        // 1. Two-finger vertical scroll (works smoothly EVEN when Stylus-Only palm rejection is ON!)
+        if (action == MotionEvent.ACTION_POINTER_DOWN && !isRawPenDown && countNonStylusPointers(event) >= 2) {
+            if (!isTwoFingerScrolling) {
+                isTwoFingerScrolling = true
+                isWaitingForSecondFinger = false
+                cancelInProgressFallbackGesture()
+                pauseRawDrawingInternal()
+                parent?.requestDisallowInterceptTouchEvent(true)
+                lastScrollRedrawMs = 0L
+            }
+            twoFingerLastMidY = averageNonStylusY(event)
+            return true
+        }
+
+        if (isTwoFingerScrolling) {
+            when (action) {
+                MotionEvent.ACTION_MOVE -> {
+                    if (countNonStylusPointers(event) >= 2) {
+                        val midY = averageNonStylusY(event)
+                        val dy = midY - twoFingerLastMidY
+                        if (abs(dy) >= 1f) {
+                            val targetScroll = (scrollOffsetY - dy).coerceIn(0f, computeMaxScrollY())
+                            twoFingerLastMidY = midY
+                            if (abs(targetScroll - scrollOffsetY) >= 0.5f) {
+                                scrollOffsetY = targetScroll
+                                val now = System.currentTimeMillis()
+                                if (now - lastScrollRedrawMs >= SCROLL_REDRAW_INTERVAL_MS) {
+                                    lastScrollRedrawMs = now
+                                    redrawTemplateBitmap()
+                                    redrawAllInkToBitmap()
+                                    invalidate()
+                                    if (width > 0 && height > 0) {
+                                        BooxEpdHelper.invalidateDirtyErase(this, 0, 0, width, height)
+                                    }
+                                }
+                            }
+                        }
                     }
+                    return true
                 }
-                return false
+                MotionEvent.ACTION_POINTER_UP -> {
+                    // Stay in two-finger scroll mode until all fingers lift so the remaining finger never draws
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    isTwoFingerScrolling = false
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    redrawTemplateBitmap()
+                    redrawAllInkToBitmap()
+                    renderFullViewAndResumeRaw(qualityRefresh = true)
+                    return true
+                }
+                else -> return true
             }
         }
 
+        // 2. Smart palm rejection when Stylus-Only is enabled:
+        //    Accept single-finger ACTION_DOWN silently (without drawing!) ONLY so Android will still
+        //    deliver ACTION_POINTER_DOWN if the user places a second finger to scroll the page!
+        if (stylusOnly && !isStylusToolType(toolType)) {
+            when (action) {
+                MotionEvent.ACTION_DOWN -> {
+                    isWaitingForSecondFinger = true
+                    waitingFingerWasLikelyPalm = event.getTouchMajor(pointerIndex) > 34f * density ||
+                        event.getSize(pointerIndex) > 0.14f
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (isWaitingForSecondFinger) return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (isWaitingForSecondFinger) {
+                        isWaitingForSecondFinger = false
+                        parent?.requestDisallowInterceptTouchEvent(false)
+                        if (action == MotionEvent.ACTION_UP && toolType == MotionEvent.TOOL_TYPE_FINGER) {
+                            val now = System.currentTimeMillis()
+                            val recentlyUsedStylus = (now - lastStylusActivityMs) < 5000L
+                            if (!waitingFingerWasLikelyPalm && !recentlyUsedStylus && (now - lastFingerHintMs) > 25_000L) {
+                                lastFingerHintMs = now
+                                onFingerRejectedHint?.invoke()
+                            }
+                        }
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
         // If Onyx hardware raw drawing handles stylus, never double-process stylus MotionEvents
-        if (isOnyxRawActive && !isOverlayPaused &&
-            (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER)
-        ) {
+        if (isOnyxRawActive && !isOverlayPaused && isStylusToolType(toolType)) {
             return true
         }
 
@@ -1036,6 +1260,7 @@ class BooxInkView @JvmOverloads constructor(
             parent?.requestDisallowInterceptTouchEvent(true)
         }
 
+        val sy = scrollOffsetY
         when (action) {
             MotionEvent.ACTION_DOWN -> {
                 activePointerId = event.getPointerId(0)
@@ -1047,7 +1272,7 @@ class BooxInkView @JvmOverloads constructor(
                 isDrawing = true
 
                 val x = event.x
-                val y = event.y
+                val y = event.y + sy
                 val rawPressure = extractPressure(event, 0)
                 smoothedPressure = rawPressure
 
@@ -1101,16 +1326,16 @@ class BooxInkView @JvmOverloads constructor(
                     if (isFallbackLassoActive) {
                         val hSize = event.historySize
                         for (h in 0 until hSize) {
-                            appendFallbackLassoPoint(event.getHistoricalX(idx, h), event.getHistoricalY(idx, h))
+                            appendFallbackLassoPoint(event.getHistoricalX(idx, h), event.getHistoricalY(idx, h) + sy)
                         }
-                        appendFallbackLassoPoint(event.getX(idx), event.getY(idx))
+                        appendFallbackLassoPoint(event.getX(idx), event.getY(idx) + sy)
                         maybeFlushFallbackLassoInvalidate()
                     } else {
                         val hSize = event.historySize
                         for (h in 0 until hSize) {
-                            enqueueEraseSample(event.getHistoricalX(idx, h), event.getHistoricalY(idx, h))
+                            enqueueEraseSample(event.getHistoricalX(idx, h), event.getHistoricalY(idx, h) + sy)
                         }
-                        enqueueEraseSample(event.getX(idx), event.getY(idx))
+                        enqueueEraseSample(event.getX(idx), event.getY(idx) + sy)
                     }
                     return true
                 }
@@ -1124,7 +1349,7 @@ class BooxInkView @JvmOverloads constructor(
                 val historySize = event.historySize
                 for (h in 0 until historySize) {
                     val hx = event.getHistoricalX(idx, h)
-                    val hy = event.getHistoricalY(idx, h)
+                    val hy = event.getHistoricalY(idx, h) + sy
                     val hp = normalizePressure(event.getHistoricalPressure(idx, h))
                     val px = processMoveSampleToBitmap(hx, hy, hp)
                     if (px > 0f) {
@@ -1136,7 +1361,7 @@ class BooxInkView @JvmOverloads constructor(
                     }
                 }
                 val cx = event.getX(idx)
-                val cy = event.getY(idx)
+                val cy = event.getY(idx) + sy
                 val cp = extractPressure(event, idx)
                 val prevXBefore = lastX
                 val prevYBefore = lastY
@@ -1184,7 +1409,12 @@ class BooxInkView @JvmOverloads constructor(
                     strokeBounds.add(StrokeEraserEngine.computeStrokeBounds(stroke, density))
 
                     if (effectiveTool == PenTool.HIGHLIGHTER) {
-                        inkCanvas?.drawPath(activeHighlighterPath, highlighterPaint)
+                        inkCanvas?.let { c ->
+                            c.save()
+                            c.translate(0f, -scrollOffsetY)
+                            c.drawPath(activeHighlighterPath, highlighterPaint)
+                            c.restore()
+                        }
                         activeHighlighterPath.reset()
                         invalidate()
                     }
@@ -1205,11 +1435,12 @@ class BooxInkView @JvmOverloads constructor(
             fallbackLassoPath.lineTo(x, y)
             if (prev != null) {
                 val pad = (8f * density).toInt()
+                val sy = scrollOffsetY
                 val seg = Rect(
                     floor(min(prev.first, x)).toInt() - pad,
-                    floor(min(prev.second, y)).toInt() - pad,
+                    floor(min(prev.second, y) - sy).toInt() - pad,
                     ceil(max(prev.first, x)).toInt() + pad,
-                    ceil(max(prev.second, y)).toInt() + pad
+                    ceil(max(prev.second, y) - sy).toInt() + pad
                 )
                 pendingFallbackLassoRect = pendingFallbackLassoRect?.apply { union(seg) } ?: seg
             }
@@ -1238,7 +1469,7 @@ class BooxInkView @JvmOverloads constructor(
                 strokes.addAll(res.strokes)
                 rebuildStrokeBounds()
                 res.dirtyBounds?.let { b ->
-                    val safe = clampRectToView(boundsToRect(b, (14f * density).toInt()))
+                    val safe = clampRectToView(boundsToScreenRect(b, (14f * density).toInt()))
                     if (!safe.isEmpty) redrawInkInClipRect(safe) else redrawAllInkToBitmap()
                 } ?: redrawAllInkToBitmap()
                 markDirtyAndScheduleSave()
@@ -1268,12 +1499,22 @@ class BooxInkView @JvmOverloads constructor(
                 tempSegmentPath.reset()
                 tempSegmentPath.moveTo(lastMidX, lastMidY)
                 tempSegmentPath.quadTo(lastX, lastY, midX, midY)
-                inkCanvas?.drawPath(tempSegmentPath, penPaint)
+                inkCanvas?.let { c ->
+                    c.save()
+                    c.translate(0f, -scrollOffsetY)
+                    c.drawPath(tempSegmentPath, penPaint)
+                    c.restore()
+                }
             }
 
             PenTool.QALAM -> {
                 strokePx = qalamNibPx(activeWidthDp, smoothedPressure)
-                drawQalamSegment(inkCanvas, lastX, lastY, x, y, strokePx, activeColorInt)
+                inkCanvas?.let { c ->
+                    c.save()
+                    c.translate(0f, -scrollOffsetY)
+                    drawQalamSegment(c, lastX, lastY, x, y, strokePx, activeColorInt)
+                    c.restore()
+                }
             }
 
             PenTool.HIGHLIGHTER -> {
@@ -1295,7 +1536,12 @@ class BooxInkView @JvmOverloads constructor(
         val diameterPx = penStrokePx(activeWidthDp, max(0.55f, pressure))
         val radius = max(1.6f * density, diameterPx * 0.52f)
         fillPaint.color = activeColorInt
-        inkCanvas?.drawCircle(x, y, radius, fillPaint)
+        inkCanvas?.let { c ->
+            c.save()
+            c.translate(0f, -scrollOffsetY)
+            c.drawCircle(x, y, radius, fillPaint)
+            c.restore()
+        }
         invalidateDirtySegment(x, y, x, y, radius * 2.2f)
     }
 
@@ -1315,7 +1561,12 @@ class BooxInkView @JvmOverloads constructor(
         qalamRibbonPath.close()
 
         fillPaint.color = activeColorInt
-        inkCanvas?.drawPath(qalamRibbonPath, fillPaint)
+        inkCanvas?.let { c ->
+            c.save()
+            c.translate(0f, -scrollOffsetY)
+            c.drawPath(qalamRibbonPath, fillPaint)
+            c.restore()
+        }
         invalidateDirtySegment(x, y, x, y, nibPx * 1.4f)
     }
 
@@ -1367,12 +1618,15 @@ class BooxInkView @JvmOverloads constructor(
         redrawAllInkToBitmap()
     }
 
-    private fun boundsToRect(b: StrokeEraserEngine.BoundsBox, padPx: Int): Rect = Rect(
-        floor(b.minX).toInt() - padPx,
-        floor(b.minY).toInt() - padPx,
-        ceil(b.maxX).toInt() + padPx,
-        ceil(b.maxY).toInt() + padPx
-    )
+    private fun boundsToScreenRect(b: StrokeEraserEngine.BoundsBox, padPx: Int): Rect {
+        val sy = scrollOffsetY
+        return Rect(
+            floor(b.minX).toInt() - padPx,
+            floor(b.minY - sy).toInt() - padPx,
+            ceil(b.maxX).toInt() + padPx,
+            ceil(b.maxY - sy).toInt() + padPx
+        )
+    }
 
     private fun clampRectToView(r: Rect): Rect = Rect(
         r.left.coerceIn(0, width.coerceAtLeast(0)),
@@ -1394,12 +1648,13 @@ class BooxInkView @JvmOverloads constructor(
 
     private fun invalidateDirtySegment(minX: Float, minY: Float, maxX: Float, maxY: Float, strokePx: Float) {
         val pad = strokePx + 10f
+        val sy = scrollOffsetY
         val r = clampRectToView(
             Rect(
                 floor(minX - pad).toInt(),
-                floor(minY - pad).toInt(),
+                floor(minY - sy - pad).toInt(),
                 ceil(maxX + pad).toInt(),
-                ceil(maxY + pad).toInt()
+                ceil(maxY - sy + pad).toInt()
             )
         )
         if (!r.isEmpty) {
@@ -1416,25 +1671,28 @@ class BooxInkView @JvmOverloads constructor(
             height = bmp.height,
             density = density,
             template = paperTemplate,
-            isRtl = isRtlLayout
+            isRtl = isRtlLayout,
+            scrollOffsetY = scrollOffsetY
         )
     }
 
     private fun redrawInkInClipRect(clip: Rect) {
         val c = inkCanvas ?: return
         if (clip.isEmpty) return
-        val clipBox = StrokeEraserEngine.BoundsBox(
+        val sy = scrollOffsetY
+        val docClipBox = StrokeEraserEngine.BoundsBox(
             clip.left.toFloat(),
-            clip.top.toFloat(),
+            clip.top.toFloat() + sy,
             clip.right.toFloat(),
-            clip.bottom.toFloat()
+            clip.bottom.toFloat() + sy
         )
         c.save()
         c.clipRect(clip)
         c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+        c.translate(0f, -sy)
         for (i in strokes.indices) {
             val b = strokeBounds.getOrNull(i)
-            if (b == null || b.intersects(clipBox)) {
+            if (b == null || b.intersects(docClipBox)) {
                 drawFullStroke(c, strokes[i])
             }
         }
@@ -1443,10 +1701,24 @@ class BooxInkView @JvmOverloads constructor(
 
     private fun redrawAllInkToBitmap() {
         val c = inkCanvas ?: return
+        val bmp = inkBitmap ?: return
+        val sy = scrollOffsetY
+        val visibleDocBox = StrokeEraserEngine.BoundsBox(
+            -64f,
+            sy - 64f,
+            bmp.width.toFloat() + 64f,
+            sy + bmp.height.toFloat() + 64f
+        )
         c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-        for (stroke in strokes) {
-            drawFullStroke(c, stroke)
+        c.save()
+        c.translate(0f, -sy)
+        for (i in strokes.indices) {
+            val b = strokeBounds.getOrNull(i)
+            if (b == null || b.intersects(visibleDocBox)) {
+                drawFullStroke(c, strokes[i])
+            }
         }
+        c.restore()
     }
 
     private fun drawFullStroke(canvas: Canvas, stroke: InkStroke) {
@@ -1586,5 +1858,6 @@ class BooxInkView @JvmOverloads constructor(
         private const val MAX_UNDO_STEPS = 60
         private const val SAVE_DEBOUNCE_MS = 750L
         private const val ERASE_BLIT_INTERVAL_MS = 35L
+        private const val SCROLL_REDRAW_INTERVAL_MS = 45L
     }
 }

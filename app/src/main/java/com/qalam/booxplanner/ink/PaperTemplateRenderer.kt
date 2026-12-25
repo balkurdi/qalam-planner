@@ -26,12 +26,14 @@ object PaperTemplateRenderer {
         height: Int,
         density: Float,
         template: PaperTemplate,
-        isRtl: Boolean = false
+        isRtl: Boolean = false,
+        scrollOffsetY: Float = 0f
     ) {
         canvas.drawColor(COLOR_BG)
         if (width <= 0 || height <= 0) return
 
         val dp = density.coerceAtLeast(1f)
+        val sy = scrollOffsetY.coerceAtLeast(0f)
 
         val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -59,12 +61,20 @@ object PaperTemplateRenderer {
             PaperTemplate.LINED -> {
                 val topHeader = 44f * dp
                 val spacing = 32f * dp
-                // Top double header rule
-                canvas.drawLine(0f, topHeader, width.toFloat(), topHeader, majorPaint)
-                var y = topHeader + spacing
-                while (y < height - 8f * dp) {
-                    canvas.drawLine(0f, y, width.toFloat(), y, linePaint)
-                    y += spacing
+                // Top header rule (in document space)
+                val headerScreenY = topHeader - sy
+                if (headerScreenY in -4f..height.toFloat()) {
+                    canvas.drawLine(0f, headerScreenY, width.toFloat(), headerScreenY, majorPaint)
+                }
+                val firstIndex = kotlin.math.max(1, kotlin.math.floor(((sy - topHeader) / spacing).toDouble()).toInt())
+                var docY = topHeader + firstIndex * spacing
+                val docEnd = sy + height
+                while (docY < docEnd) {
+                    val screenY = docY - sy
+                    if (screenY >= 0f && screenY <= height) {
+                        canvas.drawLine(0f, screenY, width.toFloat(), screenY, linePaint)
+                    }
+                    docY += spacing
                 }
                 // Crimson margin line (left in LTR, right in RTL)
                 val marginOffset = 48f * dp
@@ -83,18 +93,26 @@ object PaperTemplateRenderer {
                     pathEffect = DashPathEffect(floatArrayOf(5f * dp, 5f * dp), 0f)
                 }
 
-                // Header band
-                canvas.drawLine(0f, topHeader, width.toFloat(), topHeader, majorPaint)
-                canvas.drawLine(0f, topHeader + 3f * dp, width.toFloat(), topHeader + 3f * dp, linePaint)
+                // Header band in document space
+                val headerScreenY = topHeader - sy
+                if (headerScreenY in -8f..height.toFloat()) {
+                    canvas.drawLine(0f, headerScreenY, width.toFloat(), headerScreenY, majorPaint)
+                    canvas.drawLine(0f, headerScreenY + 3f * dp, width.toFloat(), headerScreenY + 3f * dp, linePaint)
+                }
 
-                var y = topHeader + spacing
-                while (y < height - 10f * dp) {
-                    // Dashed mid-guide between previous baseline and current baseline
-                    val midY = y - spacing * 0.5f
-                    canvas.drawLine(0f, midY, width.toFloat(), midY, dashPaint)
-                    // Main baseline
-                    canvas.drawLine(0f, y, width.toFloat(), y, linePaint)
-                    y += spacing
+                val firstIndex = kotlin.math.max(1, kotlin.math.floor(((sy - topHeader) / spacing).toDouble()).toInt())
+                var docY = topHeader + firstIndex * spacing
+                val docEnd = sy + height + spacing
+                while (docY < docEnd) {
+                    val midScreenY = (docY - spacing * 0.5f) - sy
+                    if (midScreenY >= 0f && midScreenY <= height) {
+                        canvas.drawLine(0f, midScreenY, width.toFloat(), midScreenY, dashPaint)
+                    }
+                    val screenY = docY - sy
+                    if (screenY >= 0f && screenY <= height) {
+                        canvas.drawLine(0f, screenY, width.toFloat(), screenY, linePaint)
+                    }
+                    docY += spacing
                 }
 
                 // Right crimson margin (classic Arabic notebook style)
@@ -116,13 +134,18 @@ object PaperTemplateRenderer {
                     canvas.drawLine(x, 0f, x, height.toFloat(), p)
                     x += step
                 }
-                var row = 0
-                var y = step
-                while (y < height) {
+                val firstRow = kotlin.math.max(1, kotlin.math.floor((sy / step).toDouble()).toInt())
+                var row = firstRow
+                var docY = row * step
+                val docEnd = sy + height
+                while (docY < docEnd) {
+                    val screenY = docY - sy
+                    if (screenY >= 0f && screenY <= height) {
+                        val p = if (row % 5 == 0) majorPaint else linePaint
+                        canvas.drawLine(0f, screenY, width.toFloat(), screenY, p)
+                    }
                     row++
-                    val p = if (row % 5 == 0) majorPaint else linePaint
-                    canvas.drawLine(0f, y, width.toFloat(), y, p)
-                    y += step
+                    docY += step
                 }
             }
 
@@ -133,67 +156,79 @@ object PaperTemplateRenderer {
                     style = Paint.Style.FILL
                     color = COLOR_DOT
                 }
-                var y = step
-                while (y < height - step * 0.3f) {
-                    var x = step
-                    while (x < width - step * 0.3f) {
-                        canvas.drawCircle(x, y, dotRadius, dotPaint)
-                        x += step
+                val firstRow = kotlin.math.max(1, kotlin.math.floor((sy / step).toDouble()).toInt())
+                var docY = firstRow * step
+                val docEnd = sy + height
+                while (docY < docEnd) {
+                    val screenY = docY - sy
+                    if (screenY >= 0f && screenY <= height) {
+                        var x = step
+                        while (x < width - step * 0.3f) {
+                            canvas.drawCircle(x, screenY, dotRadius, dotPaint)
+                            x += step
+                        }
                     }
-                    y += step
+                    docY += step
                 }
             }
 
             PaperTemplate.CORNELL -> {
                 val headerH = 62f * dp
-                val summaryH = (height * 0.19f).coerceIn(96f * dp, 180f * dp)
-                val summaryTop = (height - summaryH).coerceAtLeast(headerH + 100f * dp)
                 val cueWidth = (width * 0.27f).coerceIn(110f * dp, 240f * dp)
                 val cueX = if (isRtl) width - cueWidth else cueWidth
 
-                // Header divider
-                canvas.drawLine(0f, headerH, width.toFloat(), headerH, majorPaint)
-                // Bottom summary divider
-                canvas.drawLine(0f, summaryTop, width.toFloat(), summaryTop, majorPaint)
-                // Cue column crimson divider between header and summary
-                canvas.drawLine(cueX, headerH, cueX, summaryTop, crimsonPaint)
+                val headerScreenY = headerH - sy
+                if (headerScreenY in -4f..height.toFloat()) {
+                    canvas.drawLine(0f, headerScreenY, width.toFloat(), headerScreenY, majorPaint)
+                }
+                // Cue column crimson divider below header all the way down the scrolled sheet
+                val cueStartY = kotlin.math.max(0f, headerScreenY)
+                if (cueStartY < height) {
+                    canvas.drawLine(cueX, cueStartY, cueX, height.toFloat(), crimsonPaint)
+                }
 
                 // Ruled lines inside main notes area
                 val lineSpacing = 30f * dp
                 val notesLeft = if (isRtl) 0f else cueX
                 val notesRight = if (isRtl) cueX else width.toFloat()
-                var y = headerH + lineSpacing
-                while (y < summaryTop - 6f * dp) {
-                    canvas.drawLine(notesLeft, y, notesRight, y, linePaint)
-                    y += lineSpacing
+                val firstIndex = kotlin.math.max(1, kotlin.math.floor(((sy - headerH) / lineSpacing).toDouble()).toInt())
+                var docY = headerH + firstIndex * lineSpacing
+                val docEnd = sy + height
+                while (docY < docEnd) {
+                    val screenY = docY - sy
+                    if (screenY >= 0f && screenY <= height) {
+                        canvas.drawLine(notesLeft, screenY, notesRight, screenY, linePaint)
+                    }
+                    docY += lineSpacing
                 }
 
-                // Ruled lines inside summary area
-                var sy = summaryTop + lineSpacing
-                while (sy < height - 6f * dp) {
-                    canvas.drawLine(0f, sy, width.toFloat(), sy, linePaint)
-                    sy += lineSpacing
-                }
-
-                // Crisp high-contrast section labels
+                // Crisp high-contrast section labels (in document space near top)
                 val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = COLOR_SLATE_MAJOR
                     textSize = 11f * dp
                     isFakeBoldText = true
                 }
                 val pad = 10f * dp
+                val topLabelY = 22f * dp - sy
+                val bodyLabelY = headerH + 18f * dp - sy
                 if (isRtl) {
                     labelPaint.textAlign = Paint.Align.RIGHT
-                    canvas.drawText("الموضوع / الاجتماع", width - pad, 22f * dp, labelPaint)
-                    canvas.drawText("النقاط والأسئلة", width - pad, headerH + 18f * dp, labelPaint)
-                    canvas.drawText("ملاحظات الاجتماع", cueX - pad, headerH + 18f * dp, labelPaint)
-                    canvas.drawText("الملخص والقرارات", width - pad, summaryTop + 18f * dp, labelPaint)
+                    if (topLabelY in 0f..height.toFloat()) {
+                        canvas.drawText("الموضوع / الاجتماع", width - pad, topLabelY, labelPaint)
+                    }
+                    if (bodyLabelY in 0f..height.toFloat()) {
+                        canvas.drawText("النقاط والأسئلة", width - pad, bodyLabelY, labelPaint)
+                        canvas.drawText("ملاحظات الاجتماع", cueX - pad, bodyLabelY, labelPaint)
+                    }
                 } else {
                     labelPaint.textAlign = Paint.Align.LEFT
-                    canvas.drawText("TOPIC / MEETING", pad, 22f * dp, labelPaint)
-                    canvas.drawText("CUES / QUESTIONS", pad, headerH + 18f * dp, labelPaint)
-                    canvas.drawText("MEETING NOTES", cueX + pad, headerH + 18f * dp, labelPaint)
-                    canvas.drawText("SUMMARY & DECISIONS", pad, summaryTop + 18f * dp, labelPaint)
+                    if (topLabelY in 0f..height.toFloat()) {
+                        canvas.drawText("TOPIC / MEETING", pad, topLabelY, labelPaint)
+                    }
+                    if (bodyLabelY in 0f..height.toFloat()) {
+                        canvas.drawText("CUES / QUESTIONS", pad, bodyLabelY, labelPaint)
+                        canvas.drawText("MEETING NOTES", cueX + pad, bodyLabelY, labelPaint)
+                    }
                 }
             }
         }
