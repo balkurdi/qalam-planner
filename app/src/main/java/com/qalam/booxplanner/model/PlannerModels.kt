@@ -173,7 +173,7 @@ data class AppSettings(
     val autoSyncCalendar: Boolean = false,
     val selectedCalendarId: Long? = null,
     val selectedCalendarName: String? = null,
-    val updateFeedUrl: String = "https://api.github.com/repos/balkurdi/qalam-planner/releases/latest",
+    val updateFeedUrl: String = "https://raw.githubusercontent.com/balkurdi/qalam-planner/updates/update.json",
     val hideBottomSystemNavBar: Boolean = true
 )
 

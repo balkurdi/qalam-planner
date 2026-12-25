@@ -28,7 +28,11 @@ class SettingsStore(context: Context) {
 
         val calIdRaw = prefs.getLong(KEY_CALENDAR_ID, -1L)
         val savedUpdateUrl = prefs.getString(KEY_UPDATE_FEED_URL, DEFAULT_UPDATE_FEED_URL)?.trim().orEmpty()
-        val effectiveUpdateUrl = if (savedUpdateUrl.isBlank() || savedUpdateUrl.contains("/USERNAME/", ignoreCase = true)) {
+        val effectiveUpdateUrl = if (
+            savedUpdateUrl.isBlank() ||
+            savedUpdateUrl.contains("/USERNAME/", ignoreCase = true) ||
+            savedUpdateUrl == "https://api.github.com/repos/balkurdi/qalam-planner/releases/latest"
+        ) {
             DEFAULT_UPDATE_FEED_URL
         } else {
             savedUpdateUrl
@@ -70,7 +74,7 @@ class SettingsStore(context: Context) {
     companion object {
         private const val PREFS_NAME = "qalam_planner_settings"
         const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
-        const val DEFAULT_UPDATE_FEED_URL = "https://api.github.com/repos/balkurdi/qalam-planner/releases/latest"
+        const val DEFAULT_UPDATE_FEED_URL = "https://raw.githubusercontent.com/balkurdi/qalam-planner/updates/update.json"
 
         private const val KEY_LANGUAGE = "language"
         private const val KEY_HIJRI_OFFSET = "hijri_offset_days"

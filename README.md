@@ -7,4 +7,4 @@ Bilingual Arabic & English Android E-Ink planner built specifically for **BOOX N
 - **Bilingual Arabic & English UI**: Instant 1-tap `EN / عربي` toggle with dynamic RTL/LTR switching.
 - **Dual Hijri & Gregorian Calendar**: Day, Week, Month, and Year views with Umm al-Qura Hijri dates, Levantine/Jordan Arabic month names, configurable moon-sighting offset (`-2` to `+2` days), and Jordanian National & Religious holidays.
 - **Offline-First + Optional Gemini AI**: 100% offline note-taking, calendar, reminders, and voice recording, plus optional Gemini OCR (handwriting-to-text), multi-speaker meeting transcription/summarization, and appointment extraction.
-- **Built-In Self-Updater**: Automatically checks [GitHub Releases](https://github.com/balkurdi/qalam-planner/releases/latest) and installs signed APK updates in-place while preserving all notes and settings.
+- **Built-In Self-Updater**: Automatically checks [`update.json`](https://raw.githubusercontent.com/balkurdi/qalam-planner/updates/update.json) on the `updates` branch and installs signed APK updates in-place while preserving all notes and settings.
