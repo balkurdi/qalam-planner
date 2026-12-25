@@ -73,9 +73,18 @@ class AppUpdater {
                 )
             }
 
+            val separator = if (trimmed.contains("?")) "&" else "?"
+            val cacheBustedUrl = if (trimmed.contains("raw.githubusercontent.com", ignoreCase = true)) {
+                "$trimmed${separator}_t=${System.currentTimeMillis()}"
+            } else {
+                trimmed
+            }
+
             val req = Request.Builder()
-                .url(trimmed)
+                .url(cacheBustedUrl)
                 .header("Accept", "application/json, application/vnd.github+json")
+                .header("Cache-Control", "no-cache")
+                .header("Pragma", "no-cache")
                 .header("User-Agent", "QalamPlanner/${BuildConfig.VERSION_NAME}")
                 .get()
                 .build()
