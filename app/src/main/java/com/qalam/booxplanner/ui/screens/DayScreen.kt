@@ -1072,13 +1072,12 @@ private fun ColumnScope.IconHandwritingWorkspace(
         }
     }
 
-    // Native High-Speed BOOX Handwriting SurfaceView (Edge-to-Edge, Zero Layout Shift!)
+    // Native High-Speed BOOX Handwriting View (Edge-to-Edge, Zero SurfaceView Tearing!)
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .weight(1f)
-            .border(1.5.dp, BooxColors.BorderStrong, RoundedCornerShape(4.dp))
-            .clip(RoundedCornerShape(4.dp))
+            .border(1.5.dp, BooxColors.BorderStrong)
             .background(BooxColors.PaperWhite)
     ) {
         AndroidView(
