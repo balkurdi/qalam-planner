@@ -1,0 +1,6 @@
+{
+  "versionCode": 19,
+  "versionName": "1.8.2",
+  "apkUrl": "https://raw.githubusercontent.com/balkurdi/qalam-planner/updates/QalamPlanner-v1.8.2-release.apk",
+  "releaseNotes": "v1.8.2: 1-tap Meeting button on Day screen (highlights while recording), color-coded speaker badges with tap-to-rename, structured minutes with agreed decisions and per-person action items, and full written minutes export to Daily Notes."
+}
