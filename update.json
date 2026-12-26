@@ -1,0 +1,6 @@
+{
+  "versionCode": 17,
+  "versionName": "1.8.0",
+  "apkUrl": "https://raw.githubusercontent.com/balkurdi/qalam-planner/updates/QalamPlanner-v1.8.0-release.apk",
+  "releaseNotes": "v1.8.0: Floating overlay sync/AI alerts (zero screen shift), fixed recurring ghost dot bug, wider handwriting line spacing, removed Qalam calligraphy tool, two-finger horizontal Month swipe, tap-to-place task checkbox mode, and new quick pen signals (✓ done, ⊘/╱ not done, ★ appointments, □ task box, # people)."
+}
