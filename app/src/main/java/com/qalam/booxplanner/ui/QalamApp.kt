@@ -702,6 +702,8 @@ fun QalamApp(
                 previousDayDateIso = selectedDate.minusDays(1).toString(),
                 onOpenAppointmentsTab = { destination = MainDestination.AGENDA },
                 onOpenPeopleTab = { destination = MainDestination.PEOPLE },
+                onOpenMeetingsTab = { destination = MainDestination.MEETINGS },
+                isRecordingMeeting = recorderState != RecorderState.IDLE,
                 onPickDayNotesZip = { dayNotesZipPickerLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
                 onPickExternalFolder = { externalFolderPickerLauncher.launch(null) },
                 onRefreshExternalSources = { refreshExternalSources(force = true, showFeedback = true) },
@@ -1179,25 +1181,49 @@ fun QalamApp(
                 },
                 onCopyToDailyNotes = { m ->
                     scope.launch {
+                        val resolveSpeakers: (String) -> String = { raw ->
+                            var out = raw
+                            m.speakerNames.forEach { (id, name) ->
+                                if (name.isNotBlank() && name != id) out = out.replace(id, name)
+                            }
+                            out
+                        }
                         val formatted = buildString {
-                            appendLine("=== ${m.title} ===")
-                            if (m.summary.isNotBlank()) appendLine(m.summary)
+                            appendLine("=== ${if (lang == AppLanguage.AR) "محضر اجتماع" else "Meeting Minutes"}: ${m.title} ===")
+                            if (m.summary.isNotBlank()) {
+                                appendLine()
+                                appendLine(if (lang == AppLanguage.AR) "الملخص والملاحظات:" else "Summary & Notes:")
+                                appendLine(resolveSpeakers(m.summary))
+                            }
+                            if (m.keyPoints.isNotEmpty()) {
+                                appendLine()
+                                appendLine(if (lang == AppLanguage.AR) "النقاط الرئيسية:" else "Key Points:")
+                                m.keyPoints.forEach { appendLine("• ${resolveSpeakers(it)}") }
+                            }
                             if (m.decisions.isNotEmpty()) {
                                 appendLine()
-                                appendLine(if (lang == AppLanguage.AR) "القرارات:" else "Decisions:")
-                                m.decisions.forEach { appendLine("- $it") }
+                                appendLine(if (lang == AppLanguage.AR) "المتفق عليه / القرارات:" else "Agreed Decisions:")
+                                m.decisions.forEach { appendLine("✓ ${resolveSpeakers(it)}") }
                             }
                             if (m.actionItems.isNotEmpty()) {
                                 appendLine()
-                                appendLine(if (lang == AppLanguage.AR) "المهام:" else "Action Items:")
-                                m.actionItems.forEach { appendLine("[ ] $it") }
+                                appendLine(if (lang == AppLanguage.AR) "المهام الموكلة لكل شخص:" else "Assigned Action Items:")
+                                m.actionItems.forEach { appendLine("[ ] ${resolveSpeakers(it)}") }
+                            }
+                            if (m.transcriptSegments.isNotEmpty()) {
+                                appendLine()
+                                appendLine(if (lang == AppLanguage.AR) "النص حسب المتحدثين:" else "Transcript by Speaker:")
+                                m.transcriptSegments.forEach { seg ->
+                                    val sp = m.speakerNames[seg.speakerId]?.ifBlank { seg.speakerId } ?: seg.speakerId
+                                    appendLine("[$sp • ${seg.timestamp}] ${seg.text}")
+                                }
                             }
                         }.trim()
                         val updated = repository.appendToDailyNote(m.dateIso, formatted)
                         if (m.dateIso == selectedDate.toString()) dailyNoteText = updated.textContent
                         showBanner(
-                            if (lang == AppLanguage.AR) "تم نسخ ملخص الاجتماع إلى ملاحظات يوم ${m.dateIso}."
-                            else "Copied meeting summary to Daily Notes (${m.dateIso})."
+                            if (lang == AppLanguage.AR) "تم نسخ محضر الاجتماع الكامل إلى ملاحظات يوم ${m.dateIso}."
+                            else "Copied full meeting minutes to Daily Notes (${m.dateIso})."
                         )
                     }
                 },

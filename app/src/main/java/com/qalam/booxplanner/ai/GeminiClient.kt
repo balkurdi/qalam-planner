@@ -212,10 +212,10 @@ class GeminiClient {
             val prompt = """
                 You are an expert bilingual meeting assistant supporting Modern Standard Arabic, Jordanian/Levantine Arabic dialect, English, and mixed Arabic-English code-switching.
                 Meeting date: $referenceDateIso.
-                Analyze the attached audio recording and produce:
+                Analyze the attached audio recording and produce complete structured meeting minutes:
                 1. A concise suggested meeting title.
                 2. A timestamped multi-speaker diarized transcript using consistent labels ("Speaker 1", "Speaker 2", "Speaker 3", ...). Keep every utterance in the exact language/dialect spoken.
-                3. Executive summary, key points, decisions made, and concrete action items.
+                3. Executive summary (overall meeting notes), key points discussed, agreed decisions ("المتفق عليه"), and concrete action items attributed individually to each responsible speaker/person in the format "Name/Speaker X: Task description (due date if mentioned)".
                 4. Extracted appointments/meetings/tasks mentioned in the audio with dates resolved relative to $referenceDateIso.
                 $summaryLangHint
 
@@ -225,10 +225,10 @@ class GeminiClient {
                   "segments": [
                     {"speaker_id": "Speaker 1", "timestamp": "00:00", "text": "Spoken utterance..."}
                   ],
-                  "summary": "Concise executive summary",
+                  "summary": "Concise executive summary and meeting notes",
                   "key_points": ["Point 1", "Point 2"],
-                  "decisions": ["Decision 1"],
-                  "action_items": ["Owner/Task 1"],
+                  "decisions": ["Agreed decision 1"],
+                  "action_items": ["Speaker 1 / Name: Assigned task 1", "Speaker 2 / Name: Assigned task 2"],
                   "extracted_items": [
                     {
                       "title": "Follow-up meeting or task",

@@ -147,6 +147,8 @@ fun DayScreen(
     previousDayDateIso: String = "",
     onOpenAppointmentsTab: () -> Unit = {},
     onOpenPeopleTab: () -> Unit = {},
+    onOpenMeetingsTab: () -> Unit = {},
+    isRecordingMeeting: Boolean = false,
     onPickDayNotesZip: () -> Unit = {},
     onPickExternalFolder: () -> Unit = {},
     onRefreshExternalSources: () -> Unit = {},
@@ -543,6 +545,20 @@ fun DayScreen(
                                 else "Tap anywhere on the page to place the task box"
                             )
                         }
+                    }
+                )
+                BooxChip(
+                    label = when {
+                        isRecordingMeeting && lang == AppLanguage.AR -> "● تسجيل اجتماع"
+                        isRecordingMeeting -> "● Recording"
+                        lang == AppLanguage.AR -> "🎙 اجتماع"
+                        else -> "🎙 Meeting"
+                    },
+                    selected = isRecordingMeeting,
+                    accentColor = BooxColors.Crimson,
+                    onClick = {
+                        inkViewRef?.flushPendingSave()
+                        onOpenMeetingsTab()
                     }
                 )
                 BooxChip(

@@ -212,21 +212,6 @@ fun MeetingsScreen(
             }
         }
 
-        if (aiBusyMessage != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(BooxColors.SubtleTint, RoundedCornerShape(6.dp))
-                    .border(1.25.dp, BooxColors.Navy, RoundedCornerShape(6.dp))
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = BooxColors.Navy, modifier = Modifier.size(16.dp))
-                Text(aiBusyMessage, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = BooxColors.Navy)
-            }
-        }
-
         if (meetings.isEmpty()) {
             BooxCard(modifier = Modifier.fillMaxWidth()) {
                 Text(QalamStrings.noMeetingsYet(lang), fontSize = 14.sp, color = BooxColors.SlateDark)
@@ -584,27 +569,68 @@ private fun MeetingDetailPane(
             }
         }
 
-        // Action Items
+        // Action Items (with speaker names applied!)
         if (meeting.actionItems.isNotEmpty()) {
             SectionBlock(title = QalamStrings.actionItems(lang)) {
                 meeting.actionItems.forEach { act ->
-                    Text(text = "☐ $act", fontSize = 13.sp, color = BooxColors.InkBlack)
+                    val resolvedAct = applySpeakerNamesToText(act, meeting.speakerNames)
+                    Text(text = "☐ $resolvedAct", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = BooxColors.InkBlack)
                 }
             }
         }
 
-        // Timestamped Multi-Speaker Diarization Transcript
+        // Timestamped Multi-Speaker Diarization Transcript (color-coded per speaker, tap badge to rename!)
         if (meeting.transcriptSegments.isNotEmpty()) {
+            val uniqueSpeakerIds = remember(meeting.transcriptSegments) {
+                meeting.transcriptSegments.map { it.speakerId }.distinct()
+            }
+            val speakerColors = remember(uniqueSpeakerIds) {
+                val palette = listOf(
+                    BooxColors.Navy,
+                    BooxColors.Forest,
+                    BooxColors.Crimson,
+                    BooxColors.InkBlack,
+                    BooxColors.Amber
+                )
+                uniqueSpeakerIds.mapIndexed { idx, id -> id to palette[idx % palette.size] }.toMap()
+            }
+
             SectionBlock(title = QalamStrings.transcriptTitle(lang)) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Speaker legend strip — tap any speaker to rename!
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        uniqueSpeakerIds.forEach { spId ->
+                            val spColor = speakerColors[spId] ?: BooxColors.Navy
+                            val displayName = meeting.speakerNames[spId]?.ifBlank { spId } ?: spId
+                            Box(
+                                modifier = Modifier
+                                    .background(BooxColors.PaperWhite, RoundedCornerShape(5.dp))
+                                    .border(1.5.dp, spColor, RoundedCornerShape(5.dp))
+                                    .clickable { onRenameSpeakers() }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "$displayName ✎",
+                                    color = spColor,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
                     meeting.transcriptSegments.forEach { seg ->
+                        val spColor = speakerColors[seg.speakerId] ?: BooxColors.Navy
                         val displaySpeaker = meeting.speakerNames[seg.speakerId]?.ifBlank { seg.speakerId } ?: seg.speakerId
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, BooxColors.SlateBorder, RoundedCornerShape(6.dp))
+                                .border(1.5.dp, spColor, RoundedCornerShape(6.dp))
                                 .padding(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -612,13 +638,14 @@ private fun MeetingDetailPane(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .background(BooxColors.Navy, RoundedCornerShape(4.dp))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        .background(spColor, RoundedCornerShape(4.dp))
+                                        .clickable { onRenameSpeakers() }
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
                                 ) {
                                     Text(
                                         text = displaySpeaker,
                                         color = BooxColors.PaperWhite,
-                                        fontSize = 11.sp,
+                                        fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
@@ -636,6 +663,16 @@ private fun MeetingDetailPane(
             }
         }
     }
+}
+
+private fun applySpeakerNamesToText(text: String, speakerNames: Map<String, String>): String {
+    var out = text
+    speakerNames.forEach { (id, name) ->
+        if (name.isNotBlank() && name != id) {
+            out = out.replace(id, name)
+        }
+    }
+    return out
 }
 
 @Composable
