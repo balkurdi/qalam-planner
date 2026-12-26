@@ -157,6 +157,7 @@ fun DayScreen(
     onAddTaskBox: (x: Float, y: Float) -> Unit = { _, _ -> },
     onToggleTaskBox: (String) -> Unit = {},
     onCarryTaskBoxTomorrow: (String) -> Unit = {},
+    onDeleteTaskBox: (String) -> Unit = {},
     onMoveAppointmentToDate: (Appointment, LocalDate) -> Unit = { _, _ -> },
     onMoveBoxToDate: (TaskCheckbox, LocalDate) -> Unit = { _, _ -> },
     onCompleteBox: (TaskCheckbox) -> Unit = {},
@@ -217,6 +218,9 @@ fun DayScreen(
     var isPlacingTaskBox by remember { mutableStateOf(false) }
     var showAppointmentsPopup by remember { mutableStateOf(false) }
     var showPeoplePopup by remember { mutableStateOf(false) }
+    var showLocationPopup by remember { mutableStateOf(false) }
+    var locationInput by remember { mutableStateOf("") }
+    var pendingLocationForNewAppt by remember { mutableStateOf<String?>(null) }
     var activeSubTab by remember { mutableStateOf(DaySubTab.CANVAS) }
     var showLandscapeSidePanel by remember { mutableStateOf(false) }
 
@@ -264,6 +268,7 @@ fun DayScreen(
         showLinkedNotesDialog ||
         showAppointmentsPopup ||
         showPeoplePopup ||
+        showLocationPopup ||
         showNewAppointmentDialog ||
         editingAppointment != null
 
@@ -730,6 +735,9 @@ fun DayScreen(
                         }
                         view.onToggleTaskBox = onToggleTaskBox
                         view.onCarryTaskBoxTomorrow = onCarryTaskBoxTomorrow
+                        view.onCancelTaskBox = { boxId ->
+                            onDeleteTaskBox(boxId)
+                        }
                         view.onTaskBoxPlaced = { x, y ->
                             isPlacingTaskBox = false
                             onAddTaskBox(x, y)
@@ -747,10 +755,17 @@ fun DayScreen(
                         view.onHashtagDrawn = {
                             showPeoplePopup = true
                         }
+                        view.onAtSymbolDrawn = {
+                            locationInput = ""
+                            showLocationPopup = true
+                        }
                         view.onSignalConvertedHint = { sym ->
                             val msg = when (sym) {
                                 "✓" -> if (lang == AppLanguage.AR) "✓ تمت المهمة" else "✓ Task completed"
                                 "╱" -> if (lang == AppLanguage.AR) "╱ المهمة لم تتم بعد" else "╱ Not done yet"
+                                "→" -> if (lang == AppLanguage.AR) "→ تم ترحيل المهمة إلى الغد" else "→ Carried task to tomorrow"
+                                "×" -> if (lang == AppLanguage.AR) "× تم إلغاء المهمة" else "× Task cancelled"
+                                "—" -> if (lang == AppLanguage.AR) "— تسطير مستقيم" else "— Straight underline"
                                 else -> sym
                             }
                             onShowQuietHeaderHint(msg)
@@ -1040,13 +1055,22 @@ fun DayScreen(
     }
 
     if (showNewAppointmentDialog) {
+        val prefillLoc = pendingLocationForNewAppt
         AppointmentEditorDialog(
-            initial = null,
+            initial = if (!prefillLoc.isNullOrBlank()) {
+                Appointment(title = "", dateIso = dateIso, location = prefillLoc)
+            } else {
+                null
+            },
             defaultDateIso = dateIso,
             lang = lang,
-            onDismiss = { showNewAppointmentDialog = false },
+            onDismiss = {
+                showNewAppointmentDialog = false
+                pendingLocationForNewAppt = null
+            },
             onSave = {
                 showNewAppointmentDialog = false
+                pendingLocationForNewAppt = null
                 onUpsertAppointment(it)
             }
         )
@@ -1248,6 +1272,91 @@ fun DayScreen(
                     text = if (lang == AppLanguage.AR) "إغلاق" else "Close",
                     onClick = { showPeoplePopup = false }
                 )
+            }
+        )
+    }
+
+    // @ Location Quick Signal Popup — Set location for appointment or task
+    if (showLocationPopup) {
+        AlertDialog(
+            onDismissRequest = { showLocationPopup = false },
+            containerColor = BooxColors.PaperWhite,
+            title = {
+                Text(
+                    text = if (lang == AppLanguage.AR) "@ موقع الموعد أو المهمة" else "@ Location",
+                    fontWeight = FontWeight.Bold,
+                    color = BooxColors.InkBlack
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = locationInput,
+                        onValueChange = { locationInput = it },
+                        singleLine = true,
+                        label = {
+                            Text(if (lang == AppLanguage.AR) "اسم المكان أو العنوان" else "Place or address")
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    val existingLocations = remember(dayAppointments) {
+                        dayAppointments.mapNotNull { it.location?.takeIf { l -> l.isNotBlank() } }.distinct()
+                    }
+                    if (existingLocations.isNotEmpty()) {
+                        Text(
+                            text = if (lang == AppLanguage.AR) "مواقع اليوم:" else "Today's locations:",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = BooxColors.SlateDark
+                        )
+                        existingLocations.forEach { loc ->
+                            Text(
+                                text = "• @$loc",
+                                fontSize = 12.5.sp,
+                                color = BooxColors.Navy,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { locationInput = loc }
+                                    .padding(vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                BooxPrimaryButton(
+                    text = if (lang == AppLanguage.AR) "موعد جديد بالموقع" else "New Event Here",
+                    onClick = {
+                        val loc = locationInput.trim()
+                        showLocationPopup = false
+                        pendingLocationForNewAppt = loc
+                        showNewAppointmentDialog = true
+                    }
+                )
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    BooxOutlinedButton(
+                        text = if (lang == AppLanguage.AR) "إدراج في الملاحظات" else "Insert in Notes",
+                        onClick = {
+                            val loc = locationInput.trim()
+                            showLocationPopup = false
+                            if (loc.isNotBlank()) {
+                                val tag = "@$loc"
+                                val merged = if (dailyNoteText.isBlank()) tag else "$dailyNoteText\n$tag"
+                                onUpdateDailyNoteText(merged)
+                                onShowQuietHeaderHint(
+                                    if (lang == AppLanguage.AR) "✓ تم إدراج $tag في ملاحظات اليوم"
+                                    else "✓ Inserted $tag into Daily Notes"
+                                )
+                            }
+                        }
+                    )
+                    BooxOutlinedButton(
+                        text = if (lang == AppLanguage.AR) "إغلاق" else "Close",
+                        onClick = { showLocationPopup = false }
+                    )
+                }
             }
         )
     }

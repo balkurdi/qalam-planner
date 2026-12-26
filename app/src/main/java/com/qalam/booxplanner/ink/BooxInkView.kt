@@ -200,6 +200,8 @@ class BooxInkView @JvmOverloads constructor(
     var onSquareDrawnTaskBox: ((docX: Float, docY: Float) -> Unit)? = null
     var onStarDrawn: (() -> Unit)? = null
     var onHashtagDrawn: (() -> Unit)? = null
+    var onCancelTaskBox: ((boxId: String) -> Unit)? = null
+    var onAtSymbolDrawn: (() -> Unit)? = null
     var onSignalConvertedHint: ((message: String) -> Unit)? = null
 
     // Guard against Onyx ghost-dot re-creation when onRawDrawingTouchPointListReceived already fired
@@ -1076,7 +1078,7 @@ class BooxInkView @JvmOverloads constructor(
             )
         }
 
-        // 1. Quick task signals (checkmark ✓ / slash /) drawn over an existing task checkbox
+        // 1. Quick task signals (checkmark ✓ / arrow → / X cancel) drawn over an existing task checkbox
         if (taskBoxes.isNotEmpty() && toolSnap == PenTool.PEN && b != null) {
             val hitBox = taskBoxes.firstOrNull { box ->
                 val size = 26f * density
@@ -1084,17 +1086,45 @@ class BooxInkView @JvmOverloads constructor(
                     b.centerY in (box.y - 10f * density)..(box.y + size + 10f * density)
             }
             if (hitBox != null) {
+                // 1a. Check for '×' (two crossing diagonal strokes) over this box -> cancel/delete task!
+                val prevStroke = strokes.lastOrNull()
+                if (prevStroke != null && prevStroke.tool == PenTool.PEN &&
+                    InkGestureDetector.isCrossOverBox(prevStroke.points, captured, density)
+                ) {
+                    val pb = InkGestureDetector.computeBounds(prevStroke.points) ?: b
+                    val unionRect = Rect(
+                        floor(min(pb.minX, b.minX)).toInt() - trailPad,
+                        floor(min(pb.minY, b.minY) - sy).toInt() - trailPad,
+                        ceil(max(pb.maxX, b.maxX)).toInt() + trailPad,
+                        ceil(max(pb.maxY, b.maxY) - sy).toInt() + trailPad
+                    )
+                    pushUndoSnapshot()
+                    strokes.removeAt(strokes.lastIndex)
+                    if (strokeBounds.isNotEmpty()) strokeBounds.removeAt(strokeBounds.lastIndex)
+                    val safe = clampRectToView(unionRect)
+                    if (!safe.isEmpty) redrawInkInClipRect(safe) else redrawAllInkToBitmap()
+                    markDirtyAndScheduleSave()
+                    notifyToolbarState()
+                    onCancelTaskBox?.invoke(hitBox.id)
+                    clearHardwareTrailInRectAndResume(unionRect)
+                    onSignalConvertedHint?.invoke("×")
+                    return
+                }
+
                 when (InkGestureDetector.detectQuickTaskSignal(captured, density)) {
                     InkGestureDetector.QuickTaskSignal.CHECK_DONE -> {
                         onToggleTaskBox?.invoke(hitBox.id)
                         strokeClearRect?.let { clearHardwareTrailInRectAndResume(it) }
                         return
                     }
-                    InkGestureDetector.QuickTaskSignal.SLASH_CARRY_TOMORROW -> {
+                    InkGestureDetector.QuickTaskSignal.ARROW_CARRY_TOMORROW -> {
                         onCarryTaskBoxTomorrow?.invoke(hitBox.id)
                         strokeClearRect?.let { clearHardwareTrailInRectAndResume(it) }
+                        onSignalConvertedHint?.invoke("→")
                         return
                     }
+                    // Allow a single diagonal slash inside a box to stay briefly so a second stroke forms '×' (cancel)!
+                    InkGestureDetector.QuickTaskSignal.SLASH_CARRY_TOMORROW,
                     InkGestureDetector.QuickTaskSignal.NONE -> Unit
                 }
             }
@@ -1129,7 +1159,36 @@ class BooxInkView @JvmOverloads constructor(
 
         // 3. Standalone Quick Pen Signals (only for normal PEN strokes)
         if (toolSnap == PenTool.PEN && b != null) {
-            // 3a. Circle followed by top-right -> bottom-left diagonal slash (⊘) = NOT DONE YET -> clean angled slash (╱)
+            // 3a. Long flat horizontal line -> snap to crisp perfectly straight underline!
+            if (InkGestureDetector.isLongHorizontalUnderline(captured, density)) {
+                val avgY = captured.map { it.y }.average().toFloat()
+                val startX = captured.first().x
+                val endX = captured.last().x
+                val straightLine = InkStroke(
+                    tool = toolSnap,
+                    colorInt = colorSnap,
+                    widthDp = widthSnap,
+                    points = listOf(
+                        StrokePoint(startX, avgY, 0.75f),
+                        StrokePoint(endX, avgY, 0.75f)
+                    )
+                )
+                pushUndoSnapshot()
+                strokes.add(straightLine)
+                val newBounds = StrokeEraserEngine.computeStrokeBounds(straightLine, density)
+                strokeBounds.add(newBounds)
+                val clearRect = strokeClearRect ?: Rect()
+                newBounds?.let { clearRect.union(boundsToScreenRect(it, (12f * density).toInt())) }
+                val safe = clampRectToView(clearRect)
+                if (!safe.isEmpty) redrawInkInClipRect(safe) else redrawAllInkToBitmap()
+                markDirtyAndScheduleSave()
+                notifyToolbarState()
+                clearHardwareTrailInRectAndResume(clearRect)
+                onSignalConvertedHint?.invoke("—")
+                return
+            }
+
+            // 3b. Circle followed by top-right -> bottom-left diagonal slash (⊘) = NOT DONE YET -> clean angled slash (╱)
             val prevStroke = strokes.lastOrNull()
             if (prevStroke != null && prevStroke.tool == PenTool.PEN &&
                 InkGestureDetector.isCircleFollowedBySlashTrBl(prevStroke.points, captured, density)
@@ -1168,7 +1227,7 @@ class BooxInkView @JvmOverloads constructor(
                 return
             }
 
-            // 3b. Hashtag (#) formed by last 3 strokes + current stroke -> open People list!
+            // 3c. Hashtag (#) formed by last 3 strokes + current stroke -> open People list!
             if (strokes.size >= 3) {
                 val lastThree = strokes.takeLast(3)
                 val candidate = lastThree.map { it.points } + listOf(captured)
@@ -1207,6 +1266,11 @@ class BooxInkView @JvmOverloads constructor(
             }
 
             when (InkGestureDetector.detectStandaloneSignal(captured, density)) {
+                InkGestureDetector.StandaloneSignal.AT_SYMBOL -> {
+                    strokeClearRect?.let { clearHardwareTrailInRectAndResume(it) }
+                    onAtSymbolDrawn?.invoke()
+                    return
+                }
                 InkGestureDetector.StandaloneSignal.STAR -> {
                     strokeClearRect?.let { clearHardwareTrailInRectAndResume(it) }
                     onStarDrawn?.invoke()

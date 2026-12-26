@@ -100,4 +100,49 @@ class V18GesturesTest {
         val h2 = listOf(StrokePoint(12f, 38f), StrokePoint(54f, 38f))
         assertTrue(InkGestureDetector.isHashtagCluster(listOf(v1, v2, h1, h2), density = 1f))
     }
+
+    @Test
+    fun detectsArrowCarryTomorrow() {
+        val arrow = listOf(
+            StrokePoint(10f, 30f),
+            StrokePoint(22f, 30f),
+            StrokePoint(34f, 30f),
+            StrokePoint(26f, 22f),
+            StrokePoint(34f, 30f),
+            StrokePoint(26f, 38f)
+        )
+        assertEquals(
+            InkGestureDetector.QuickTaskSignal.ARROW_CARRY_TOMORROW,
+            InkGestureDetector.detectQuickTaskSignal(arrow, density = 1f)
+        )
+    }
+
+    @Test
+    fun detectsCrossCancelOverBox() {
+        val d1 = listOf(StrokePoint(10f, 10f), StrokePoint(25f, 25f), StrokePoint(40f, 40f))
+        val d2 = listOf(StrokePoint(40f, 10f), StrokePoint(25f, 25f), StrokePoint(10f, 40f))
+        assertTrue(InkGestureDetector.isCrossOverBox(d1, d2, density = 1f))
+    }
+
+    @Test
+    fun detectsLongHorizontalUnderline() {
+        val line = (0..12).map { i ->
+            StrokePoint(10f + i * 12f, 50f + (if (i % 2 == 0) 1.5f else -1.5f))
+        }
+        assertTrue(InkGestureDetector.isLongHorizontalUnderline(line, density = 1f))
+    }
+
+    @Test
+    fun detectsAtSymbolSpiral() {
+        val pts = (0..32).map { i ->
+            val t = i / 32.0
+            val angle = t * Math.PI * 2.85 // ~513 degrees spiral
+            val r = 10.0 + t * 20.0
+            StrokePoint(60f + (r * cos(angle)).toFloat(), 60f + (r * sin(angle)).toFloat())
+        }
+        assertEquals(
+            InkGestureDetector.StandaloneSignal.AT_SYMBOL,
+            InkGestureDetector.detectStandaloneSignal(pts, density = 1f)
+        )
+    }
 }

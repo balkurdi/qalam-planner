@@ -776,6 +776,13 @@ fun QalamApp(
                         showBanner(if (lang == AppLanguage.AR) "✓ تم ترحيل مربع المهمة إلى الغد ($tomorrow)." else "✓ Carried task box to tomorrow ($tomorrow).")
                     }
                 },
+                onDeleteTaskBox = { id ->
+                    scope.launch {
+                        repository.deleteTaskBox(id)
+                        dayTaskBoxes = repository.getTaskBoxesForDate(selectedDate.toString())
+                        unfinishedBoxes = repository.getAllOpenTaskBoxesBefore(selectedDate.toString())
+                    }
+                },
                 onMoveAppointmentToDate = { appt, target ->
                     saveAndScheduleAppointment(appt.copy(dateIso = target.toString()))
                     showBanner(if (lang == AppLanguage.AR) "✓ تم ترحيل المهمة إلى $target." else "✓ Moved task to $target.")
