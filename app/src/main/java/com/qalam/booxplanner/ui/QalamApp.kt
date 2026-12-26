@@ -697,8 +697,11 @@ fun QalamApp(
                 dayTaskBoxes = dayTaskBoxes,
                 unfinishedAppointments = allAppointments.filter { it.isTask && !it.isCompleted && it.dateIso < selectedDate.toString() },
                 unfinishedBoxes = unfinishedBoxes,
+                people = people,
                 previousDayNoteText = previousDayNoteText,
                 previousDayDateIso = selectedDate.minusDays(1).toString(),
+                onOpenAppointmentsTab = { destination = MainDestination.AGENDA },
+                onOpenPeopleTab = { destination = MainDestination.PEOPLE },
                 onPickDayNotesZip = { dayNotesZipPickerLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
                 onPickExternalFolder = { externalFolderPickerLauncher.launch(null) },
                 onRefreshExternalSources = { refreshExternalSources(force = true, showFeedback = true) },
@@ -1294,12 +1297,15 @@ fun QalamApp(
 
     BooxPlannerTheme {
         CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(BooxColors.PaperWhite)
                     .systemBarsPadding()
             ) {
+                Column(
+                    modifier = Modifier.fillMaxSize()
+                ) {
                 // 1. Always-visible TOP System Status Row: Date (Gregorian + Hijri), Live Clock, Live Battery %
                 TopSystemStatusRow(
                     hijriOffsetDays = settings.hijriOffsetDays,
@@ -1392,31 +1398,8 @@ fun QalamApp(
                     HorizontalDivider(thickness = 1.5.dp, color = BooxColors.BorderStrong)
                 }
 
-                // 3. Status / Feedback Banner
-                if (statusBanner != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(BooxColors.SubtleTint)
-                            .padding(horizontal = 12.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = statusBanner!!,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = BooxColors.InkBlack,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(onClick = { statusBanner = null }, modifier = Modifier.size(26.dp)) {
-                            Icon(Icons.Default.Close, contentDescription = "Close", modifier = Modifier.size(16.dp))
-                        }
-                    }
-                    HorizontalDivider(thickness = 1.dp, color = BooxColors.SlateBorder)
-                }
-
-                // 4. Adaptive Navigation (Landscape >= 760dp -> Slim 68dp Side Rail; Portrait -> Scrollable TOP Bar; Hidden in Focus Mode!)
+                // 3. Adaptive Navigation (Landscape >= 760dp -> Slim 68dp Side Rail; Portrait -> Scrollable TOP Bar; Hidden in Focus Mode!)
+                //    (Status & sync banners now float as overlays above the app so the canvas NEVER shifts!)
                 BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     val useSideRail = maxWidth >= 760.dp
 
@@ -1524,6 +1507,55 @@ fun QalamApp(
                             }
                             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                                 RenderActiveDestination()
+                            }
+                        }
+                    }
+                }
+            }
+
+                // Floating Overlay Notifications (NEVER shifts layout or misaligns handwriting lines!)
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 42.dp, start = 16.dp, end = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (aiBusyMessage != null) {
+                        Row(
+                            modifier = Modifier
+                                .background(BooxColors.PaperWhite, RoundedCornerShape(8.dp))
+                                .border(1.5.dp, BooxColors.Navy, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Sync, contentDescription = null, tint = BooxColors.Navy, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = aiBusyMessage!!,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = BooxColors.Navy
+                            )
+                        }
+                    }
+                    if (statusBanner != null) {
+                        Row(
+                            modifier = Modifier
+                                .background(BooxColors.PaperWhite, RoundedCornerShape(8.dp))
+                                .border(1.5.dp, BooxColors.InkBlack, RoundedCornerShape(8.dp))
+                                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = statusBanner!!,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = BooxColors.InkBlack
+                            )
+                            IconButton(onClick = { statusBanner = null }, modifier = Modifier.size(26.dp)) {
+                                Icon(Icons.Default.Close, contentDescription = "Close", modifier = Modifier.size(16.dp))
                             }
                         }
                     }

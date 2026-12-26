@@ -98,6 +98,7 @@ import com.qalam.booxplanner.model.LassoMode
 import com.qalam.booxplanner.model.NoteLink
 import com.qalam.booxplanner.model.PaperTemplate
 import com.qalam.booxplanner.model.PenTool
+import com.qalam.booxplanner.model.PersonProfile
 import com.qalam.booxplanner.model.StrokeWidthPreset
 import com.qalam.booxplanner.model.TaskCheckbox
 import com.qalam.booxplanner.model.formatTimeDisplay
@@ -141,8 +142,11 @@ fun DayScreen(
     dayTaskBoxes: List<TaskCheckbox> = emptyList(),
     unfinishedAppointments: List<Appointment> = emptyList(),
     unfinishedBoxes: List<TaskCheckbox> = emptyList(),
+    people: List<PersonProfile> = emptyList(),
     previousDayNoteText: String = "",
     previousDayDateIso: String = "",
+    onOpenAppointmentsTab: () -> Unit = {},
+    onOpenPeopleTab: () -> Unit = {},
     onPickDayNotesZip: () -> Unit = {},
     onPickExternalFolder: () -> Unit = {},
     onRefreshExternalSources: () -> Unit = {},
@@ -210,6 +214,9 @@ fun DayScreen(
     var showLinkedNotesDialog by remember { mutableStateOf(false) }
     var showDualDaysPanel by remember { mutableStateOf(false) }
     var showMorningPlanCard by remember { mutableStateOf(false) }
+    var isPlacingTaskBox by remember { mutableStateOf(false) }
+    var showAppointmentsPopup by remember { mutableStateOf(false) }
+    var showPeoplePopup by remember { mutableStateOf(false) }
     var activeSubTab by remember { mutableStateOf(DaySubTab.CANVAS) }
     var showLandscapeSidePanel by remember { mutableStateOf(false) }
 
@@ -255,6 +262,8 @@ fun DayScreen(
         showExternalReaderDialog ||
         showRolloverDialog ||
         showLinkedNotesDialog ||
+        showAppointmentsPopup ||
+        showPeoplePopup ||
         showNewAppointmentDialog ||
         editingAppointment != null
 
@@ -515,13 +524,20 @@ fun DayScreen(
                     onClick = { showLinkedNotesDialog = true }
                 )
                 BooxChip(
-                    label = if (lang == AppLanguage.AR) "☑ + مربع مهمة" else "☑ + Task Box",
-                    selected = false,
-                    accentColor = BooxColors.Navy,
+                    label = if (lang == AppLanguage.AR)
+                        (if (isPlacingTaskBox) "إلغاء وضع المربع" else "☑ + مربع مهمة")
+                    else
+                        (if (isPlacingTaskBox) "Cancel Place" else "☑ + Task Box"),
+                    selected = isPlacingTaskBox,
+                    accentColor = if (isPlacingTaskBox) BooxColors.Crimson else BooxColors.Navy,
                     onClick = {
-                        val baseY = (inkViewRef?.getScrollOffsetY() ?: 0f) + (80f + dayTaskBoxes.size * 42f) * density
-                        val baseX = if (lang == AppLanguage.AR) 760f else 36f * density
-                        onAddTaskBox(baseX, baseY)
+                        isPlacingTaskBox = !isPlacingTaskBox
+                        if (isPlacingTaskBox) {
+                            onShowQuietHeaderHint(
+                                if (lang == AppLanguage.AR) "اضغط في مكان الصفحة لوضع مربع المهمة"
+                                else "Tap anywhere on the page to place the task box"
+                            )
+                        }
                     }
                 )
                 BooxChip(
@@ -580,23 +596,7 @@ fun DayScreen(
             }
         }
 
-        // 3. AI Busy Status Banner
-        if (aiBusyMessage != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(BooxColors.SubtleTint, RoundedCornerShape(6.dp))
-                    .border(1.25.dp, BooxColors.Navy, RoundedCornerShape(6.dp))
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = BooxColors.Navy, modifier = Modifier.size(16.dp))
-                Text(aiBusyMessage, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = BooxColors.Navy)
-            }
-        }
-
-        // 4. Main Workspace — FULL WIDTH writing canvas with single-row icon toolbar!
+        // 3. Main Workspace — FULL WIDTH writing canvas (no inline banners shifting the canvas!)
         BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
             val isWide = maxWidth >= 820.dp
 
@@ -714,6 +714,7 @@ fun DayScreen(
                             lassoMode = lassoMode
                         )
                         view.setTaskBoxes(dayTaskBoxes)
+                        view.setTaskBoxPlacementMode(isPlacingTaskBox)
                         view.onToolbarStateChanged = { u, r, _ ->
                             if (canUndo != u) canUndo = u
                             if (canRedo != r) canRedo = r
@@ -729,6 +730,31 @@ fun DayScreen(
                         }
                         view.onToggleTaskBox = onToggleTaskBox
                         view.onCarryTaskBoxTomorrow = onCarryTaskBoxTomorrow
+                        view.onTaskBoxPlaced = { x, y ->
+                            isPlacingTaskBox = false
+                            onAddTaskBox(x, y)
+                        }
+                        view.onSquareDrawnTaskBox = { x, y ->
+                            onAddTaskBox(x, y)
+                            onShowQuietHeaderHint(
+                                if (lang == AppLanguage.AR) "✓ تم تحويل المربع إلى مربع مهمة"
+                                else "✓ Converted square to task checkbox"
+                            )
+                        }
+                        view.onStarDrawn = {
+                            showAppointmentsPopup = true
+                        }
+                        view.onHashtagDrawn = {
+                            showPeoplePopup = true
+                        }
+                        view.onSignalConvertedHint = { sym ->
+                            val msg = when (sym) {
+                                "✓" -> if (lang == AppLanguage.AR) "✓ تمت المهمة" else "✓ Task completed"
+                                "╱" -> if (lang == AppLanguage.AR) "╱ المهمة لم تتم بعد" else "╱ Not done yet"
+                                else -> sym
+                            }
+                            onShowQuietHeaderHint(msg)
+                        }
                         view.onDebouncedSave = { key, tpl, strokesSnapshot ->
                             val parts = key.split("|")
                             if (parts.size == 2) {
@@ -1071,6 +1097,160 @@ fun DayScreen(
             onDismiss = { showLinkedNotesDialog = false }
         )
     }
+
+    // ★ Star Quick Signal Popup — Appointments for today + jump to full Agenda
+    if (showAppointmentsPopup) {
+        AlertDialog(
+            onDismissRequest = { showAppointmentsPopup = false },
+            containerColor = BooxColors.PaperWhite,
+            title = {
+                Text(
+                    text = if (lang == AppLanguage.AR) "★ مواعيد اليوم ($dateIso)" else "★ Appointments ($dateIso)",
+                    fontWeight = FontWeight.Bold,
+                    color = BooxColors.InkBlack
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (dayAppointments.isEmpty() && externalDayEvents.isEmpty()) {
+                        Text(
+                            text = if (lang == AppLanguage.AR) "لا توجد مواعيد مسجّلة لهذا اليوم." else "No appointments scheduled for today.",
+                            color = BooxColors.SlateDark
+                        )
+                    } else {
+                        dayAppointments.forEach { appt ->
+                            val timeTxt = formatTimeDisplay(appt.startTime, settings.timeFormat, lang)
+                            Text(
+                                text = "• ${if (timeTxt.isNotBlank()) "$timeTxt — " else ""}${appt.title}",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (appt.isCompleted) BooxColors.SlateDark else BooxColors.InkBlack
+                            )
+                        }
+                        externalDayEvents.forEach { ev ->
+                            val timeTxt = if (ev.isAllDay) (if (lang == AppLanguage.AR) "طوال اليوم" else "All day")
+                            else formatTimeDisplay(ev.startTime, settings.timeFormat, lang)
+                            val src = if (ev.isOutlook) "Outlook" else ev.calendarName.ifBlank { "Calendar" }
+                            Text(
+                                text = "• [$src] $timeTxt — ${ev.title}",
+                                fontSize = 12.sp,
+                                color = BooxColors.Forest
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                BooxPrimaryButton(
+                    text = if (lang == AppLanguage.AR) "إضافة موعد" else "New Event",
+                    onClick = {
+                        showAppointmentsPopup = false
+                        showNewAppointmentDialog = true
+                    }
+                )
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    BooxOutlinedButton(
+                        text = if (lang == AppLanguage.AR) "كل المواعيد" else "All Events",
+                        onClick = {
+                            showAppointmentsPopup = false
+                            onOpenAppointmentsTab()
+                        }
+                    )
+                    BooxOutlinedButton(
+                        text = if (lang == AppLanguage.AR) "إغلاق" else "Close",
+                        onClick = { showAppointmentsPopup = false }
+                    )
+                }
+            }
+        )
+    }
+
+    // # Hashtag Quick Signal Popup — People related to tasks / appointments
+    if (showPeoplePopup) {
+        AlertDialog(
+            onDismissRequest = { showPeoplePopup = false },
+            containerColor = BooxColors.PaperWhite,
+            title = {
+                Text(
+                    text = if (lang == AppLanguage.AR) "# الأشخاص والمتابعات" else "# People & Follow-ups",
+                    fontWeight = FontWeight.Bold,
+                    color = BooxColors.InkBlack
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (people.isEmpty()) {
+                        Text(
+                            text = if (lang == AppLanguage.AR) "لا توجد أسماء أشخاص مضافة بعد. افتح تبويب «الأشخاص» لإضافة الأسماء." else "No people added yet. Open the People tab to add contacts.",
+                            color = BooxColors.SlateDark
+                        )
+                    } else {
+                        people.forEach { person ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, BooxColors.SlateBorder, RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        showPeoplePopup = false
+                                        val tag = "#${person.name}"
+                                        val merged = if (dailyNoteText.isBlank()) tag else "$dailyNoteText\n$tag"
+                                        onUpdateDailyNoteText(merged)
+                                        onShowQuietHeaderHint(
+                                            if (lang == AppLanguage.AR) "✓ تم إدراج $tag في ملاحظات اليوم" else "✓ Inserted $tag into Daily Notes"
+                                        )
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "#${person.name}",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        color = BooxColors.Navy
+                                    )
+                                    if (person.role.isNotBlank()) {
+                                        Text(text = person.role, fontSize = 11.sp, color = BooxColors.SlateDark)
+                                    }
+                                    if (person.followUps.isNotEmpty()) {
+                                        Text(
+                                            text = "${person.followUps.size} ${if (lang == AppLanguage.AR) "متابعة" else "follow-up(s)"}",
+                                            fontSize = 11.sp,
+                                            color = BooxColors.Forest
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                BooxPrimaryButton(
+                    text = if (lang == AppLanguage.AR) "فتح الأشخاص" else "Open People",
+                    onClick = {
+                        showPeoplePopup = false
+                        onOpenPeopleTab()
+                    }
+                )
+            },
+            dismissButton = {
+                BooxOutlinedButton(
+                    text = if (lang == AppLanguage.AR) "إغلاق" else "Close",
+                    onClick = { showPeoplePopup = false }
+                )
+            }
+        )
+    }
 }
 
 @Composable
@@ -1166,30 +1346,7 @@ private fun ColumnScope.IconHandwritingWorkspace(
                 )
             }
 
-            // 2. ARABIC QALAM Icon + Popup (Stroke Width + 6 Ink Colors)
-            Box {
-                ToolIconButton(
-                    icon = com.qalam.booxplanner.ui.components.QalamToolIcons.CalligraphyQalamNib,
-                    contentDesc = QalamStrings.toolName(PenTool.QALAM, lang),
-                    selected = activeTool == PenTool.QALAM,
-                    swatchColor = Color(activeInkColor),
-                    showDropIndicator = activeTool == PenTool.QALAM,
-                    onClick = onQalamIconClick
-                )
-                PenOptionsDropdown(
-                    expanded = showQalamMenu,
-                    title = if (lang == AppLanguage.AR) "خيارات قلم الخط" else "Qalam Options",
-                    selectedWidth = widthPreset,
-                    selectedColor = activeInkColor,
-                    palette = BooxColors.InkPalette,
-                    lang = lang,
-                    onDismiss = onDismissMenus,
-                    onSelectWidth = onSelectWidth,
-                    onSelectColor = onSelectInkColor
-                )
-            }
-
-            // 3. HIGHLIGHTER Icon + Popup (Width + 4 Kaleido 3 Colors)
+            // 2. HIGHLIGHTER Icon + Popup (Width + 4 Kaleido 3 Colors)
             Box {
                 ToolIconButton(
                     icon = Icons.Default.BorderColor,

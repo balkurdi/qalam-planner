@@ -60,7 +60,7 @@ object PaperTemplateRenderer {
 
             PaperTemplate.LINED -> {
                 val topHeader = 44f * dp
-                val spacing = 32f * dp
+                val spacing = 42f * dp
                 // Top header rule (in document space)
                 val headerScreenY = topHeader - sy
                 if (headerScreenY in -4f..height.toFloat()) {
@@ -83,9 +83,9 @@ object PaperTemplateRenderer {
             }
 
             PaperTemplate.ARABIC_RULED -> {
-                // Wider 42dp baselines + dashed mid-guide + right crimson double margin
+                // Wider 54dp baselines + dashed mid-guide + right crimson double margin
                 val topHeader = 44f * dp
-                val spacing = 42f * dp
+                val spacing = 54f * dp
                 val dashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     style = Paint.Style.STROKE
                     color = COLOR_SLATE_DASH
@@ -188,7 +188,7 @@ object PaperTemplateRenderer {
                 }
 
                 // Ruled lines inside main notes area
-                val lineSpacing = 30f * dp
+                val lineSpacing = 40f * dp
                 val notesLeft = if (isRtl) 0f else cueX
                 val notesRight = if (isRtl) cueX else width.toFloat()
                 val firstIndex = kotlin.math.max(1, kotlin.math.floor(((sy - headerH) / lineSpacing).toDouble()).toInt())

@@ -27,15 +27,23 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
 import com.qalam.booxplanner.date.HijriCalendar
 import com.qalam.booxplanner.date.JordanHolidays
 import com.qalam.booxplanner.model.AppSettings
@@ -73,10 +81,57 @@ fun MonthScreen(
         JordanHolidays.mapByDateForMonth(displayedMonth.year, displayedMonth.monthValue, settings.hijriOffsetDays)
     }
 
+    val currentMonth by rememberUpdatedState(displayedMonth)
+    val currentOnChangeMonth by rememberUpdatedState(onChangeMonth)
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val swipeThresholdPx = with(LocalDensity.current) { 56.dp.toPx() }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(BooxColors.PaperWhite)
+            .pointerInput(isRtl, swipeThresholdPx) {
+                awaitPointerEventScope {
+                    var isTwoFinger = false
+                    var startMidX = 0f
+                    var lastMidX = 0f
+                    var startMidY = 0f
+                    var lastMidY = 0f
+                    var fired = false
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.size >= 2) {
+                            val midX = pressed.map { it.position.x }.average().toFloat()
+                            val midY = pressed.map { it.position.y }.average().toFloat()
+                            if (!isTwoFinger) {
+                                isTwoFinger = true
+                                startMidX = midX
+                                startMidY = midY
+                                fired = false
+                            }
+                            lastMidX = midX
+                            lastMidY = midY
+                            val dx = lastMidX - startMidX
+                            val dy = lastMidY - startMidY
+                            if (!fired && abs(dx) >= swipeThresholdPx && abs(dx) > abs(dy) * 1.2f) {
+                                fired = true
+                                // Natural RTL/LTR swipe:
+                                // In LTR: swipe left (dx < 0) -> next month; swipe right (dx > 0) -> prev month
+                                // In RTL: swipe right (dx > 0) -> next month; swipe left (dx < 0) -> prev month
+                                val goNext = if (isRtl) dx > 0f else dx < 0f
+                                currentOnChangeMonth(
+                                    if (goNext) currentMonth.plusMonths(1) else currentMonth.minusMonths(1)
+                                )
+                            }
+                            pressed.forEach { it.consume() }
+                        } else if (pressed.isEmpty()) {
+                            isTwoFinger = false
+                            fired = false
+                        }
+                    }
+                }
+            }
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
